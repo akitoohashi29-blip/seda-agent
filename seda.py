@@ -309,6 +309,7 @@ class AgentUI:
         self.speaker = speaker_obj
         self.cancel = cancel
         self.max_lines = int(config.get("ui", {}).get("max_answer_lines", 10))
+        self.command = ""
         self.body = ""
         self.status = "Thinking…"
 
@@ -316,13 +317,14 @@ class AgentUI:
         return not self.cancel.is_set()
 
     def begin(self, body=""):
-        self.body = body or ""
+        self.command = body or ""
+        self.body = self.command
         self.status = "Thinking…"
 
     def update(self, body="", status="Working…"):
         if not self.alive():
             return
-        self.body = body or ""
+        self.body = body or self.command
         self.status = status
         self.popup.agent_update(self.body, status, self.max_lines)
 
