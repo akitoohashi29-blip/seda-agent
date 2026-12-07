@@ -551,7 +551,7 @@ def run_demo(kind):
             demo_popup.show()
             time.sleep(0.7)
             demo_popup.text_update(
-                "A live dictation preview with a Persian word: سلام.", 
+                "A live dictation preview with a Persian word: سلام.",
                 "Listening...")
             time.sleep(6.0)
         elif kind == "confirm":

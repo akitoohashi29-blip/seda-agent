@@ -83,7 +83,10 @@ def load(path=None):
             if isinstance(data, dict):
                 _merge(cfg, data)
         except Exception as exc:  # keep the app usable with a broken config
-            print(f"config: ignoring {config_path.name}: {exc}")
+            try:
+                print(f"config: ignoring {config_path.name}: {exc}")
+            except Exception:
+                pass
 
     brain = cfg["brain"]
     env_key = os.environ.get(brain.get("api_key_env") or "SEDA_API_KEY")
