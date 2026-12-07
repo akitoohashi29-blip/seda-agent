@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local configuration and secrets
+config.json
+
+# App/runtime
+position.txt
+*.log
+*.out
+*.err
+*.bak
+
+# Local design/test output
+preview_*.png
+small_*.png
+shot_*.png
+slide_*.png
+drop_*.png
+smoke_*.png
+zoom_*.png
+side_by_side.png
+ref.jpg
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

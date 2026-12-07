@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Configuration for Seda Agent.
+
+Defaults live here; an optional ``config.json`` next to this file can override
+any of them. Secrets are never committed: put an API key in ``config.json``
+(ignored by git) or in the ``SEDA_API_KEY`` environment variable.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent
+CONFIG_PATH = BASE / "config.json"
+
+DEFAULTS = {
+    "hotkey": "`",
+    "mutex": "Local\\SedaAgent",
+    "wake_words": ["seda", "hey seda", "sedda", "sada", "صدا", "سدا", "صدی", "سیدا"],
+    "brain": {
+        "provider": "none",  # none | openai | ollama
+        "base_url": "https://api.openai.com/v1",
+        "model": "gpt-4o-mini",
+        "api_key": "",
+        "api_key_env": "SEDA_API_KEY",
+        "temperature": 0.2,
+        "max_steps": 5,
+        "timeout": 60,
+    },
+    "tts": {
+        "enabled": True,
+        "voice": "",
+        "rate": 0,
+        "volume": 100,
+        "max_chars": 700,
+        "speak_answers": True,
+    },
+    "agent": {
+        "allow_shell": True,
+        "confirm_shell": True,
+        "confirm_write": True,
+        "confirm_insert": True,
+        "confirm_file_read": True,
+        "read_only_commands": [
+            "dir", "echo", "whoami", "hostname", "ipconfig", "ver",
+            "type", "where", "tree", "systeminfo", "tasklist", "date",
+            "time", "set",
+        ],
+        "timeout": 30,
+        "max_output": 6000,
+        "max_file_chars": 12000,
+        "roots": ["~"],
+        "history_turns": 8,
+    },
+    "ui": {
+        "answer_hold_seconds": 9.0,
+        "confirm_timeout": 60.0,
+        "max_answer_lines": 10,
+    },
+}
+
+
+def _merge(base, override):
+    for key, value in (override or {}).items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            _merge(base[key], value)
+        else:
+            base[key] = value
+    return base
+
+
+def load(path=None):
+    """Load defaults merged with config.json and environment overrides."""
+    cfg = copy.deepcopy(DEFAULTS)
+    config_path = Path(path) if path else CONFIG_PATH
+    if config_path.exists():
+        try:
+            data = json.loads(config_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                _merge(cfg, data)
+        except Exception as exc:  # keep the app usable with a broken config
+            print(f"config: ignoring {config_path.name}: {exc}")
+
+    brain = cfg["brain"]
+    env_key = os.environ.get(brain.get("api_key_env") or "SEDA_API_KEY")
+    if not env_key:
+        env_key = os.environ.get("SEDA_API_KEY")
+    if env_key:
+        brain["api_key"] = env_key
+    for env_name, field in (
+        ("SEDA_BRAIN_PROVIDER", "provider"),
+        ("SEDA_BRAIN_BASE_URL", "base_url"),
+        ("SEDA_BRAIN_MODEL", "model"),
+    ):
+        value = os.environ.get(env_name)
+        if value:
+            brain[field] = value
+
+    # A provider of "ollama" needs a local OpenAI-compatible endpoint.
+    if brain.get("provider") == "ollama":
+        brain.setdefault("base_url", "http://127.0.0.1:11434/v1")
+        if "api.openai.com" in brain.get("base_url", ""):
+            brain["base_url"] = "http://127.0.0.1:11434/v1"
+    return cfg
+
+
+def brain_ready(cfg):
+    """True when the configured brain can be called."""
+    brain = cfg.get("brain", {})
+    provider = (brain.get("provider") or "none").lower()
+    if provider == "none":
+        return False
+    if provider == "ollama":
+        return bool(brain.get("base_url") and brain.get("model"))
+    return bool(brain.get("api_key") and brain.get("base_url")
+                and brain.get("model"))
+
+
+def is_cloud(cfg):
+    """True when tool output would be sent to a remote service."""
+    provider = (cfg.get("brain", {}).get("provider") or "none").lower()
+    if provider == "none":
+        return False
+    if provider == "ollama":
+        base = (cfg["brain"].get("base_url") or "").lower()
+        return not ("127.0.0.1" in base or "localhost" in base)
+    return True
+
+
+def masked_key(cfg):
+    key = cfg.get("brain", {}).get("api_key") or ""
+    if not key:
+        return "(not set)"
+    return key[:4] + "…" + key[-4:] if len(key) > 10 else "***"

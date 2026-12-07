@@ -1,0 +1,781 @@
+#!/usr/bin/env python3
+"""Seda Agent — on-device dictation plus a voice-driven assistant.
+
+Hold the hotkey and speak. Utterances that start with the wake word ("Seda")
+go to the agent; everything else is typed at the cursor exactly as before.
+The agent runs local tools instantly and can use an OpenAI-compatible brain
+(or Ollama) for free-form requests.
+
+Usage:
+    pythonw seda.py
+    python seda.py --demo agent        # visual demo, no hotkey or model
+    python seda.py --check-brain       # test the configured brain
+    python seda.py --selftest          # test files, shell, timers, TTS
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import sys
+import threading
+import time
+from ctypes import wintypes as wt
+from pathlib import Path
+
+import keyboard
+import numpy as np
+import pyperclip
+import sounddevice as sd
+
+from agent import Agent
+from config import brain_ready, is_cloud, load as load_config, masked_key
+from intent import strip_wake
+from llm import Brain, BrainError
+from tts import Speaker
+from ui import GlassPopup
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+# ---------------------------------------------------------------------------
+# CONFIG
+# ---------------------------------------------------------------------------
+BASE = Path(__file__).resolve().parent
+LOG_PATH = BASE / "seda-agent.log"
+SAMPLE_RATE = 16000
+THREADS = 4
+BEAM = 1
+
+cfg = load_config()
+KEY_PARTS = tuple(p.strip().lower() for p in (cfg.get("hotkey") or "`").split("+"))
+
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.LPCWSTR]
+_kernel32.CreateMutexW.restype = wt.HANDLE
+_kernel32.CloseHandle.argtypes = [wt.HANDLE]
+_kernel32.CloseHandle.restype = wt.BOOL
+_INSTANCE_MUTEX = None
+_log_lock = threading.Lock()
+
+
+def log(message):
+    line = time.strftime("%H:%M:%S") + "  " + str(message)
+    try:
+        print(line, flush=True)
+    except Exception:
+        pass
+    try:
+        with _log_lock:
+            if LOG_PATH.exists() and LOG_PATH.stat().st_size > 512 * 1024:
+                LOG_PATH.unlink()
+            with LOG_PATH.open("a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+    except Exception:
+        pass
+
+
+def agent_is_command(text):
+    from intent import strip_wake
+    matched, _ = strip_wake(text, cfg.get("wake_words", []))
+    return matched
+
+
+def acquire_single_instance(name):
+    """Return a mutex handle, or None when Seda Agent is already running."""
+    handle = _kernel32.CreateMutexW(None, False, name)
+    if not handle:
+        return None
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        _kernel32.CloseHandle(handle)
+        return None
+    return handle
+
+
+DLL = BASE / "tinyasr.dll"
+MODEL = BASE / "models" / "en-fa.tzf"
+VAD = BASE / "models" / "silero_vad.onnx"
+
+
+# ---------------------------------------------------------------------------
+# tinyasr bindings
+# ---------------------------------------------------------------------------
+class Engine:
+    def __init__(self):
+        lib = ctypes.CDLL(str(DLL))
+        lib.tinyasr_load.argtypes = [ctypes.c_char_p, ctypes.c_size_t,
+                                     ctypes.c_char_p, ctypes.c_size_t,
+                                     ctypes.c_void_p, ctypes.c_size_t]
+        lib.tinyasr_load.restype = ctypes.c_void_p
+        lib.tinyasr_set_threads.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        lib.tinyasr_session_new.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
+                                            ctypes.c_char_p, ctypes.c_void_p,
+                                            ctypes.c_uint32, ctypes.c_int]
+        lib.tinyasr_session_new.restype = ctypes.c_void_p
+        lib.tinyasr_session_push.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                             ctypes.c_size_t]
+        lib.tinyasr_session_push.restype = ctypes.c_char_p
+        lib.tinyasr_session_finish.argtypes = [ctypes.c_void_p]
+        lib.tinyasr_session_finish.restype = ctypes.c_char_p
+        lib.tinyasr_session_free.argtypes = [ctypes.c_void_p]
+        lib.tinyasr_free.argtypes = [ctypes.c_void_p]
+        self.lib = lib
+
+        model_bytes = MODEL.read_bytes()
+        vad_bytes = VAD.read_bytes()
+        err = ctypes.create_string_buffer(512)
+        self.models = lib.tinyasr_load(
+            model_bytes, len(model_bytes), vad_bytes, len(vad_bytes),
+            ctypes.cast(err, ctypes.c_void_p), len(err),
+        )
+        if not self.models:
+            raise RuntimeError("tinyasr_load failed: " +
+                               err.value.decode("utf-8", "replace"))
+        lib.tinyasr_set_threads(self.models, THREADS)
+
+    def new_session(self):
+        return self.lib.tinyasr_session_new(self.models, b"", None, None, BEAM, 0)
+
+    def push(self, session, audio):
+        return parse_events(self.lib.tinyasr_session_push(
+            session, audio.ctypes.data_as(ctypes.c_void_p), len(audio)))
+
+    def finish(self, session):
+        events = parse_events(self.lib.tinyasr_session_finish(session))
+        self.lib.tinyasr_session_free(session)
+        return events
+
+
+def parse_events(raw):
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return []
+    return data if isinstance(data, list) else []
+
+
+def join_words(words):
+    out = ""
+    for w in words or []:
+        t = w.get("text", "") if isinstance(w, dict) else str(w)
+        if out and t and not t.startswith(" ") and not out.endswith(" "):
+            out += " "
+        out += t
+    return out.strip()
+
+
+def apply_events(events, committed, open_words, tail_words):
+    for ev in events:
+        kind = ev.get("type")
+        if kind == "commit":
+            committed.extend(ev.get("words", []))
+            open_words, tail_words = [], []
+        elif kind == "partial":
+            open_words = ev.get("open", [])
+            tail_words = ev.get("tail", [])
+        elif kind == "replace":
+            committed[:] = ev.get("words", [])
+    return committed, open_words, tail_words
+
+
+# ---------------------------------------------------------------------------
+# dictation state + session
+# ---------------------------------------------------------------------------
+class TranscriptState:
+    def __init__(self):
+        self.committed = []
+        self.open = []
+        self.tail = []
+
+    def apply(self, events):
+        self.committed, self.open, self.tail = apply_events(
+            events, self.committed, self.open, self.tail)
+
+    @property
+    def text(self):
+        return join_words(self.committed + self.open + self.tail)
+
+
+engine = None
+popup = None
+speaker = None
+agent = None
+state = None
+capturing = False
+paused = False
+stream = None
+session = None
+worker_thread = None
+audio_buffer = []
+total_samples = 0
+buffer_lock = threading.Lock()
+stop_worker = threading.Event()
+generation = 0
+pasting = False
+agent_busy = False
+agent_cancel = None
+agent_run_token = None
+
+
+def audio_callback(indata, frames, time_info, status):
+    global total_samples
+    if capturing and not paused:
+        with buffer_lock:
+            audio_buffer.append(indata.copy())
+            total_samples += frames
+
+
+def take_audio():
+    with buffer_lock:
+        if not audio_buffer:
+            return np.empty(0, dtype=np.float32)
+        arr = np.concatenate(audio_buffer)
+        audio_buffer.clear()
+        return arr.flatten()
+
+
+def worker(gen, sess):
+    pending = np.empty(0, dtype=np.float32)
+    while not stop_worker.wait(0.04):
+        if gen != generation:
+            return
+        if paused:
+            continue
+        chunk = take_audio()
+        if chunk.size:
+            pending = np.concatenate([pending, chunk]) if pending.size else chunk
+        if pending.size >= 1600:
+            try:
+                events = engine.push(sess, np.ascontiguousarray(pending,
+                                                               dtype=np.float32))
+                pending = np.empty(0, dtype=np.float32)
+                state.apply(events)
+                if gen == generation:
+                    status = ("Agent…" if agent and agent.is_command(state.text)
+                              else "Listening...")
+                    popup.text_update(state.text, status)
+            except Exception as exc:
+                log(f"stream error: {exc}")
+    if pending.size:
+        try:
+            state.apply(engine.push(sess, np.ascontiguousarray(pending,
+                                                               dtype=np.float32)))
+        except Exception as exc:
+            log(f"stream error: {exc}")
+
+
+def finalize(audio, gen, sess):
+    global pasting
+    if gen != generation:
+        return
+    if audio.size:
+        try:
+            state.apply(engine.push(sess, np.ascontiguousarray(audio,
+                                                               dtype=np.float32)))
+        except Exception:
+            pass
+    if sess:
+        state.apply(engine.finish(sess))
+    text = state.text
+    if not text:
+        popup.hide()
+        return
+    log(f"Transcript: {text}")
+    if agent is not None and agent.is_command(text):
+        start_agent(text)
+        return
+    pyperclip.copy(text)
+    time.sleep(0.15)
+    pasting = True
+    try:
+        keyboard.send("ctrl+v")
+    finally:
+        pasting = False
+    popup.done()
+
+
+class AgentUI:
+    """The agent's view of the pill for one run."""
+
+    def __init__(self, popup_window, config, speaker_obj, cancel):
+        self.popup = popup_window
+        self.cfg = config
+        self.speaker = speaker_obj
+        self.cancel = cancel
+        self.max_lines = int(config.get("ui", {}).get("max_answer_lines", 10))
+        self.body = ""
+        self.status = "Thinking…"
+
+    def alive(self):
+        return not self.cancel.is_set()
+
+    def begin(self, body=""):
+        self.body = body or ""
+        self.status = "Thinking…"
+
+    def update(self, body="", status="Working…"):
+        if not self.alive():
+            return
+        self.body = body or ""
+        self.status = status
+        self.popup.agent_update(self.body, status, self.max_lines)
+
+    def answer(self, text, status="Done"):
+        if not self.alive():
+            return
+        text = str(text or "")
+        self.body = text
+        self.status = status
+        base = float(self.cfg.get("ui", {}).get("answer_hold_seconds", 9.0))
+        hold = max(4.0, min(24.0, base + len(text) / 100.0))
+        if status in ("Failed", "Brain error"):
+            hold = max(hold, 8.0)
+        self.popup.agent_finish(text, status, hold, self.max_lines)
+
+    def confirm(self, prompt, detail):
+        if not self.alive():
+            return False
+        body = prompt if not detail else f"{prompt}\n{detail}"
+        self.popup.confirm(body, "Enter / Esc")
+        answer = {"ok": False}
+        done = threading.Event()
+
+        def finish(ok):
+            answer["ok"] = ok
+            done.set()
+
+        h_enter = keyboard.on_press_key("enter", lambda e: finish(True),
+                                        suppress=True)
+        h_esc = keyboard.on_press_key("esc", lambda e: finish(False),
+                                      suppress=True)
+        timeout = float(self.cfg.get("ui", {}).get("confirm_timeout", 60.0))
+        deadline = time.monotonic() + timeout
+        try:
+            while not done.wait(0.1):
+                if not self.alive() or time.monotonic() >= deadline:
+                    break
+        finally:
+            for hook in (h_enter, h_esc):
+                try:
+                    keyboard.unhook(hook)
+                except Exception:
+                    pass
+        if self.alive():
+            self.popup.agent_update("", "Working…", self.max_lines)
+        return answer["ok"]
+
+    def insert(self, text):
+        global pasting
+        if not self.alive() or not text:
+            return False
+        pyperclip.copy(text)
+        time.sleep(0.18)
+        pasting = True
+        try:
+            keyboard.send("ctrl+v")
+        finally:
+            pasting = False
+        return True
+
+    def speak(self, text):
+        if self.alive() and self.speaker is not None:
+            try:
+                self.speaker.say(text)
+            except Exception as exc:
+                log(f"tts: {exc}")
+
+
+def notify_user(title, body):
+    """Timer notifications; speech is handled by the caller."""
+    if capturing or agent_busy or popup is None:
+        return
+    popup.agent_finish(str(body or title or "Timer"), "Timer", 9.0, 6)
+
+
+def cancel_agent(hide=False):
+    global agent_busy, agent_cancel, agent_run_token
+    if speaker is not None:
+        speaker.stop()
+    if agent_cancel is not None:
+        agent_cancel.set()
+    agent_cancel = None
+    agent_run_token = None
+    agent_busy = False
+    if hide and popup is not None:
+        popup.hide()
+
+
+def start_agent(text):
+    global agent_busy, agent_cancel, agent_run_token
+    cancel_agent(hide=False)
+    cancel = threading.Event()
+    token = object()
+    agent_cancel = cancel
+    agent_run_token = token
+    agent_busy = True
+    ui = AgentUI(popup, cfg, speaker, cancel)
+    _, command = strip_wake(text, cfg.get("wake_words", []))
+    ui.begin(command)
+    popup.agent_show("Thinking…", command, ui.max_lines)
+
+    def run():
+        global agent_busy
+        try:
+            agent.handle(text, cancel, ui)
+        except Exception as exc:
+            log(f"agent: {exc}")
+            if not cancel.is_set():
+                ui.answer(f"Something went wrong: {exc}", "Failed")
+        finally:
+            if agent_run_token is token:
+                agent_busy = False
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def start_recording():
+    global capturing, paused, stream, session, worker_thread, stop_worker
+    global generation, total_samples, state
+    if capturing:
+        return
+    if speaker is not None:
+        speaker.stop()
+    if agent_busy:
+        cancel_agent(hide=False)
+    generation += 1
+    gen = generation
+    paused = False
+    state = TranscriptState()
+    with buffer_lock:
+        audio_buffer.clear()
+        total_samples = 0
+    session = engine.new_session()
+    stop_worker = threading.Event()
+    stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
+                            callback=audio_callback)
+    stream.start()
+    capturing = True
+    popup.show()
+    worker_thread = threading.Thread(target=worker, args=(gen, session),
+                                     daemon=True)
+    worker_thread.start()
+    log("Listening ...")
+
+
+def stop_recording():
+    global capturing, paused, stream
+    if not capturing:
+        return
+    gen = generation
+    capturing = False
+    paused = False
+    stop_worker.set()
+    stream.stop()
+    stream.close()
+    audio = take_audio()
+    worker_thread.join(timeout=5)
+    if total_samples < int(0.12 * SAMPLE_RATE):
+        engine.lib.tinyasr_session_free(session)
+        popup.hide()
+        return
+    threading.Thread(target=finalize, args=(audio, gen, session),
+                     daemon=True).start()
+
+
+def on_toggle():
+    global paused
+    if not capturing:
+        return
+    paused = not paused
+    popup.set_paused(paused)
+
+
+def on_stop_click():
+    if speaker is not None:
+        speaker.stop()
+    if agent_busy:
+        cancel_agent(hide=True)
+    elif capturing:
+        stop_recording()
+    else:
+        popup.hide()
+
+
+def on_key(event):
+    if pasting:
+        return
+    name = event.name.lower()
+    if name not in KEY_PARTS:
+        return
+    if event.event_type == keyboard.KEY_DOWN:
+        if len(KEY_PARTS) == 1 or all(keyboard.is_pressed(p) for p in KEY_PARTS):
+            if capturing and paused:
+                on_toggle()
+            else:
+                start_recording()
+    else:
+        stop_recording()
+
+
+# ---------------------------------------------------------------------------
+# demos, self test, brain check
+# ---------------------------------------------------------------------------
+def run_demo(kind):
+    demo_popup = GlassPopup()
+    demo_speaker = speaker
+
+    def script():
+        time.sleep(0.6)
+        if kind == "agent":
+            sample = "Seda, open Chrome"
+            demo_popup.show()
+            time.sleep(0.6)
+            demo_popup.text_update(sample, "Agent…")
+            time.sleep(0.9)
+            demo_popup.agent_show("Thinking…", sample, 10)
+            time.sleep(0.8)
+            demo_popup.agent_update("Opening Chrome…", "Working…", 10)
+            time.sleep(0.9)
+            answer = "Chrome is opening. Anything else?"
+            demo_popup.agent_finish(answer, "Done", 10.0, 10)
+            if demo_speaker is not None:
+                demo_speaker.say(answer)
+            time.sleep(9.0)
+        elif kind == "dictation":
+            demo_popup.show()
+            time.sleep(0.7)
+            demo_popup.text_update(
+                "A live dictation preview with a Persian word: سلام.", 
+                "Listening...")
+            time.sleep(6.0)
+        elif kind == "confirm":
+            sample = "Seda, run ipconfig"
+            demo_popup.agent_show("Thinking…", sample, 10)
+            time.sleep(0.7)
+            demo_popup.confirm("Run this command?\nipconfig", "Enter / Esc")
+            time.sleep(6.0)
+        elif kind == "rtl":
+            answer = "فایل‌ها را باز کردم. هر چیز دیگری لازم داری؟"
+            demo_popup.agent_show("Done", answer, 6)
+            demo_popup.agent_finish(answer, "Done", 9.0, 6)
+            if demo_speaker is not None:
+                demo_speaker.say(answer)
+            time.sleep(9.0)
+        elif kind == "tts":
+            answer = "Seda is online. Hold the key and speak after my name."
+            demo_popup.agent_show("Ready", answer, 6)
+            demo_popup.agent_finish(answer, "Done", 8.0, 6)
+            if demo_speaker is not None:
+                demo_speaker.say(answer)
+            time.sleep(8.0)
+        try:
+            ctypes.windll.user32.PostMessageW(demo_popup._hwnd, 0x0010, 0, 0)
+        except Exception:
+            pass
+
+    threading.Thread(target=script, daemon=True).start()
+    demo_popup.run()
+    if demo_speaker is not None:
+        demo_speaker.close()
+
+
+def run_selftest():
+    import shutil
+    import skills
+
+    root = Path.home() / "SedaAgentTest"
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True, exist_ok=True)
+    seen = {"notify": [], "said": []}
+    ctx = skills.Context(
+        cfg,
+        confirm=lambda title, detail: True,
+        notify=lambda title, body: seen["notify"].append((title, body)),
+        speak=lambda text: seen["said"].append(text),
+        insert=lambda text: True,
+        log=log,
+        cloud=False,
+    )
+
+    results = []
+
+    def check(name, result):
+        ok = not str(result).startswith("ERROR:")
+        print(("PASS" if ok else "FAIL"), name, "->",
+              str(result).replace("\n", " | ")[:240])
+        results.append(ok)
+
+    path = root / "hello.txt"
+    check("write_file", skills.execute(
+        "write_file", {"path": str(path), "content": "hello from Seda"}, ctx))
+    check("read_file", skills.execute(
+        "read_file", {"path": str(path)}, ctx))
+    check("list_dir", skills.execute(
+        "list_dir", {"path": str(root)}, ctx))
+    check("run_shell", skills.execute(
+        "run_shell", {"command": "echo hello"}, ctx))
+    check("datetime", skills.execute(
+        "get_datetime", {"kind": "time"}, ctx))
+    check("speak", skills.execute("speak", {"text": "test"}, ctx))
+    check("timer", skills.execute(
+        "set_timer", {"seconds": 1, "label": "self test"}, ctx))
+    time.sleep(1.6)
+    check("timer_fired", "ok" if seen["notify"] else "ERROR: no notification")
+    shutil.rmtree(root, ignore_errors=True)
+    if speaker is not None and speaker.enabled:
+        speaker.say("Seda self test finished.")
+        time.sleep(2.5)
+    print("SELFTEST", "PASS" if all(results) else "FAIL")
+    return all(results)
+
+
+def check_brain():
+    print(f"provider : {cfg['brain'].get('provider')}")
+    print(f"model    : {cfg['brain'].get('model')}")
+    print(f"base_url : {cfg['brain'].get('base_url')}")
+    print(f"api key  : {masked_key(cfg)}")
+    print(f"cloud    : {is_cloud(cfg)}")
+    if not brain_ready(cfg):
+        print("Brain is not configured. Set brain.provider/base_url/model in "
+              "config.json and an API key, or use Ollama.")
+        return 1
+    try:
+        answer = Brain(cfg, log=log).ping()
+        print("Brain OK:", answer)
+        return 0
+    except BrainError as exc:
+        print("Brain FAIL:", exc)
+        return 1
+
+
+# ---------------------------------------------------------------------------
+def main():
+    global cfg, popup, speaker, agent, KEY_PARTS, _INSTANCE_MUTEX
+
+    parser = argparse.ArgumentParser(description="Seda Agent")
+    parser.add_argument("--demo", nargs="?", const="agent",
+                        choices=["agent", "confirm", "rtl", "tts", "dictation"],
+                        help="show a visual demo without the hotkey")
+    parser.add_argument("--hotkey", help="override the hotkey, e.g. ctrl+`")
+    parser.add_argument("--mutex", help="override the single-instance mutex")
+    parser.add_argument("--no-tts", action="store_true",
+                        help="disable text-to-speech")
+    parser.add_argument("--check-brain", action="store_true",
+                        help="test the configured model and exit")
+    parser.add_argument("--selftest", action="store_true",
+                        help="test tools and TTS, then exit")
+    parser.add_argument("--ask", metavar="TEXT",
+                        help="run one agent request (include the wake word)")
+    args = parser.parse_args()
+
+    cfg = load_config()
+    if args.no_tts:
+        cfg["tts"]["enabled"] = False
+    if args.hotkey:
+        cfg["hotkey"] = args.hotkey
+    if args.mutex:
+        cfg["mutex"] = args.mutex
+    KEY_PARTS = tuple(p.strip().lower()
+                      for p in (cfg.get("hotkey") or "`").split("+"))
+
+    if args.check_brain:
+        return check_brain()
+
+    speaker = Speaker(cfg, log=log)
+    if args.selftest:
+        ok = False
+        try:
+            ok = run_selftest()
+        finally:
+            speaker.close()
+        return 0 if ok else 1
+
+    if args.demo:
+        run_demo(args.demo)
+        return 0
+
+    if args.ask:
+        if not agent_is_command(args.ask):
+            print("The request must start with a wake word, for example:")
+            print('  python seda.py --ask "Seda, what time is it"')
+            speaker.close()
+            return 2
+        popup = GlassPopup()
+        globals()["agent"] = Agent(cfg, speaker=speaker, notify=notify_user,
+                                   log=log)
+
+        def watch():
+            deadline = time.monotonic() + 45
+            idle_since = None
+            while time.monotonic() < deadline:
+                if agent_busy:
+                    idle_since = None
+                elif idle_since is None:
+                    idle_since = time.monotonic()
+                elif time.monotonic() - idle_since > 8:
+                    break
+                time.sleep(0.2)
+            cancel_agent(hide=False)
+            try:
+                ctypes.windll.user32.PostMessageW(popup._hwnd, 0x0010, 0, 0)
+            except Exception:
+                pass
+
+        log(f"ask: {args.ask}")
+        start_agent(args.ask)
+        threading.Thread(target=watch, daemon=True).start()
+        popup.run()
+        speaker.close()
+        return 0
+
+    _INSTANCE_MUTEX = acquire_single_instance(cfg.get("mutex")
+                                             or "Local\\SedaAgent")
+    if _INSTANCE_MUTEX is None:
+        log("Seda Agent is already running.")
+        return 0
+
+    log("Seda Agent starting")
+    log(f"brain: {cfg['brain'].get('provider')} "
+        f"ready={brain_ready(cfg)} model={cfg['brain'].get('model')}")
+    log(f"tts: {'on' if speaker.enabled else 'off'} "
+        f"voice={speaker.voice or '(default)'}")
+    log(f"wake words: {', '.join(cfg.get('wake_words', []))}")
+
+    engine = Engine()
+    log("Engine ready (en-fa).")
+    popup = GlassPopup(on_toggle=on_toggle, on_stop=on_stop_click)
+    agent = Agent(cfg, speaker=speaker, notify=notify_user, log=log)
+
+    if len(KEY_PARTS) == 1:
+        def pressed(e):
+            on_key(e)
+            return False
+
+        def released(e):
+            on_key(e)
+            return False
+
+        keyboard.on_press_key(KEY_PARTS[0], pressed, suppress=True)
+        keyboard.on_release_key(KEY_PARTS[0], released, suppress=True)
+    else:
+        keyboard.hook(on_key)
+
+    log("Ready. Hold the key and say 'Seda' for a command.")
+    try:
+        popup.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        keyboard.unhook_all()
+        speaker.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

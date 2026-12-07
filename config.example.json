@@ -1,0 +1,59 @@
+{
+  "hotkey": "`",
+  "mutex": "Local\\SedaAgent",
+
+  "wake_words": [
+    "seda",
+    "hey seda",
+    "sedda",
+    "sada",
+    "صدا",
+    "سدا",
+    "صدی",
+    "سیدا"
+  ],
+
+  "brain": {
+    "provider": "none",
+    "base_url": "https://api.openai.com/v1",
+    "model": "gpt-4o-mini",
+    "api_key": "",
+    "api_key_env": "SEDA_API_KEY",
+    "temperature": 0.2,
+    "max_steps": 5,
+    "timeout": 60
+  },
+
+  "tts": {
+    "enabled": true,
+    "voice": "",
+    "rate": 0,
+    "volume": 100,
+    "max_chars": 700,
+    "speak_answers": true
+  },
+
+  "agent": {
+    "allow_shell": true,
+    "confirm_shell": true,
+    "confirm_write": true,
+    "confirm_insert": true,
+    "confirm_file_read": true,
+    "read_only_commands": [
+      "dir", "echo", "whoami", "hostname", "ipconfig", "ver",
+      "type", "where", "tree", "systeminfo", "tasklist", "date",
+      "time", "set"
+    ],
+    "timeout": 30,
+    "max_output": 6000,
+    "max_file_chars": 12000,
+    "roots": ["~"],
+    "history_turns": 8
+  },
+
+  "ui": {
+    "answer_hold_seconds": 9.0,
+    "confirm_timeout": 60.0,
+    "max_answer_lines": 10
+  }
+}
