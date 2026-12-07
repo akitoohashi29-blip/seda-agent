@@ -162,7 +162,7 @@ CLIP_GET_FA = re.compile(
     r"^(?:کلیپ\s*بورد|کلیپبورد)(?:\s+را)?\s+(?:بخوان|نشان\s+بده)$")
 
 WRITE_EN = re.compile(
-    r"^(?:write|save)\s+(.+?)\s+(?:to|into|in)\s+(?:the\s+)?"
+    r"^(?:write|save)\s+(.+)\s+(?:to|into|in)\s+(?:the\s+)?"
     r"(?:file\s+)?(.+)$", re.I)
 
 SHELL_EN = re.compile(
