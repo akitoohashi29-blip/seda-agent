@@ -190,7 +190,8 @@ output, and a read-only allow-list for commands that do not need confirmation.
 - **A cloud brain receives the request.** With a remote provider, the spoken
   command, a short conversation history, and tool results (including file
   contents the user approved) are sent to that API. Use Ollama for a fully
-  local assistant.
+  local assistant. Any `localhost` / `127.0.0.1` endpoint, including LM Studio,
+  is treated as local and does not trigger cloud file-sharing prompts.
 - **Dangerous actions ask first.** The confirmation card suppresses Enter/Esc
   globally only while it is visible, and the app never activates its window.
 - **No auto-run on start.** Seda Agent only acts after you hold the hotkey and

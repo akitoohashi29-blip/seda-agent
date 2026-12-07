@@ -12,6 +12,7 @@ import copy
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlparse
 
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "config.json"
@@ -121,12 +122,13 @@ def brain_ready(cfg):
 
 def is_cloud(cfg):
     """True when tool output would be sent to a remote service."""
-    provider = (cfg.get("brain", {}).get("provider") or "none").lower()
+    brain = cfg.get("brain", {})
+    provider = (brain.get("provider") or "none").lower()
     if provider == "none":
         return False
-    if provider == "ollama":
-        base = (cfg["brain"].get("base_url") or "").lower()
-        return not ("127.0.0.1" in base or "localhost" in base)
+    host = (urlparse(brain.get("base_url") or "").hostname or "").lower()
+    if host == "localhost" or host == "::1" or host.startswith("127."):
+        return False
     return True
 
 
