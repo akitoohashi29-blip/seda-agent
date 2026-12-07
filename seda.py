@@ -450,6 +450,7 @@ def start_recording():
         speaker.stop()
     if agent_busy:
         cancel_agent(hide=False)
+    log("Opening microphone ...")
     generation += 1
     gen = generation
     paused = False
@@ -457,11 +458,20 @@ def start_recording():
     with buffer_lock:
         audio_buffer.clear()
         total_samples = 0
-    session = engine.new_session()
-    stop_worker = threading.Event()
-    stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
-                            callback=audio_callback)
-    stream.start()
+    try:
+        session = engine.new_session()
+        stop_worker = threading.Event()
+        stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1,
+                                dtype="float32", callback=audio_callback)
+        stream.start()
+    except Exception as exc:
+        log(f"microphone error: {exc!r}")
+        try:
+            popup.agent_finish(f"Could not open the microphone:\n{exc}",
+                               "Failed", 9.0, 5)
+        except Exception:
+            pass
+        return
     capturing = True
     popup.show()
     worker_thread = threading.Thread(target=worker, args=(gen, session),
@@ -520,9 +530,15 @@ def on_key(event):
             if capturing and paused:
                 on_toggle()
             else:
-                start_recording()
+                try:
+                    start_recording()
+                except Exception as exc:
+                    log(f"hotkey start failed: {exc!r}")
     else:
-        stop_recording()
+        try:
+            stop_recording()
+        except Exception as exc:
+            log(f"hotkey stop failed: {exc!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -658,7 +674,7 @@ def check_brain():
 
 # ---------------------------------------------------------------------------
 def main():
-    global cfg, popup, speaker, agent, KEY_PARTS, _INSTANCE_MUTEX
+    global cfg, engine, popup, speaker, agent, KEY_PARTS, _INSTANCE_MUTEX
 
     parser = argparse.ArgumentParser(description="Seda Agent")
     parser.add_argument("--demo", nargs="?", const="agent",
@@ -748,6 +764,7 @@ def main():
     log(f"tts: {'on' if speaker.enabled else 'off'} "
         f"voice={speaker.voice or '(default)'}")
     log(f"wake words: {', '.join(cfg.get('wake_words', []))}")
+    log(f"hotkey: {'+'.join(KEY_PARTS)}")
 
     engine = Engine()
     log("Engine ready (en-fa).")
