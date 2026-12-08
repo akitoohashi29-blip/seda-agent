@@ -17,6 +17,9 @@ position.txt
 # Downloaded local models
 models/whisper/
 
+# Learned router corrections (contains spoken commands)
+router_memory.json
+
 # Local design/test output
 preview_*.png
 small_*.png

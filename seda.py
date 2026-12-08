@@ -730,6 +730,9 @@ def check_brain():
             print(f"Router OK: {routed[0]} (confidence {routed[1]:.2f})")
         else:
             print("Router UNSURE: no calibrated answer, using local heuristic.")
+    if client.memory is not None:
+        print(f"learned  : {client.memory.count()} route(s) in "
+              f"{client.memory.path.name}")
     return code
 
 

@@ -37,6 +37,9 @@ DEFAULTS = {
         "router_mode": "auto",  # auto | always | off
         "router_confidence": 0.6,
         "router_timeout": 20,
+        "router_learn": True,
+        "router_memory": "router_memory.json",
+        "router_memory_examples": 6,
         "escalate_fast_errors": True,
     },
     "tts": {

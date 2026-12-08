@@ -192,6 +192,22 @@ caps tool rounds on the fast tier.
 `proxy` is empty for the system proxy, `"direct"` to bypass one, or an explicit
 URL such as `"http://127.0.0.1:8080"`.
 
+### Router corrections
+
+Jev is stateless, so Seda keeps a small local memory of routing mistakes. When
+Jev abstains, its confidence is below `router_confidence`, or the fast tier
+fails before doing useful work, the route that actually worked is saved to
+`router_memory.json`. That file is git-ignored because it can contain spoken
+commands.
+
+On later requests the saved corrections are sent to Jev as `learned_routes` in
+its `state`, with instructions to follow them for the same or a similar
+command. An exact repeat uses the stored route directly, so it is correct and
+costs no router call. A similar request consults Jev with the correction, and
+falls back to the closest learned route if Jev is unsure. Delete
+`router_memory.json` to forget everything. Set `router_learn: false` to
+disable both remembering and teaching.
+
 ### Ollama (fully local)
 
 Install [Ollama](https://ollama.com/) and pull a small model that fits the
@@ -289,6 +305,9 @@ output, and a read-only allow-list for commands that do not need confirmation.
 | `brain.router_mode` | `auto` | `auto`, `always`, or `off` |
 | `brain.router_confidence` | `0.6` | Below this, use the local heuristic |
 | `brain.router_timeout` | `20` | Seconds per router request |
+| `brain.router_learn` | `true` | Remember corrected routes and teach them to Jev |
+| `brain.router_memory` | `router_memory.json` | Local, git-ignored correction file |
+| `brain.router_memory_examples` | `6` | Corrections sent with each router call |
 | `brain.escalate_fast_errors` | `true` | Retry on the deep model before any tool runs |
 | `tts.enabled` | `true` | Windows SAPI only |
 | `tts.voice` | auto | A voice name from Windows, e.g. `Microsoft Zira Desktop` |

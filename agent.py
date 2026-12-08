@@ -146,10 +146,11 @@ class Agent:
     def _pick_model(self, command):
         """Choose the fast or deep chat model.
 
-        The local heuristic is free. Jev is consulted only when the heuristic
-        is unsure (``router_mode: auto``) or for every English request
-        (``always``). Persian skips the router: its Persian calibration was
-        unreliable in testing, and the extra round trip is not worth it.
+        Earlier corrections are checked first, then the local heuristic, then
+        Jev. Jev is consulted only when the heuristic is unsure
+        (``router_mode: auto``) or for every English request (``always``).
+        Persian skips the router: its Persian calibration was unreliable in
+        testing, and the extra round trip is not worth it.
         """
         brain_cfg = self.cfg.get("brain", {})
         fast = self.brain.fast_model
@@ -157,17 +158,33 @@ class Agent:
         if not fast or fast == deep:
             return deep, "deep"
 
+        remembered = self.brain.recall_route(command)
+        if remembered:
+            self.log(f"router memory: {remembered}")
+            if remembered == "complex":
+                return deep, "deep"
+            return fast, "fast"
+
         heuristic = self._heuristic_tier(command)
         mode = "off" if PERSIAN_RE.search(command) else self.brain.router_mode
+        suggestion = None if mode == "off" else self.brain.suggest_route(command)
         choice = None
-        if mode == "always" or (mode == "auto" and heuristic is None):
+        consulted = False
+        if mode == "always" or (mode == "auto"
+                                and (heuristic is None or suggestion)):
+            consulted = True
             routed = self.brain.route_complexity(command)
             if routed:
                 candidate, confidence = routed
                 if confidence >= float(brain_cfg.get("router_confidence", 0.6)):
                     choice = candidate
+                    if suggestion and candidate != suggestion:
+                        self.log(f"router: Jev chose {candidate} over learned "
+                                 f"{suggestion}")
         if choice is None:
-            choice = heuristic or "simple"
+            choice = suggestion or heuristic or "simple"
+            if consulted:
+                self.brain.learn_route(command, choice, "router abstained")
         if choice == "complex":
             return deep, "deep"
         return fast, "fast"
@@ -208,6 +225,8 @@ class Agent:
                     return
                 if (tier == "fast" and steps == 1 and not used_tools
                         and brain_cfg.get("escalate_fast_errors", True)):
+                    self.brain.learn_route(command, "complex",
+                                           "fast tier failed")
                     tier, model = "deep", self.brain.deep_model
                     max_steps = max(max_steps, deep_steps)
                     self.log(f"brain: retrying with {model}")
@@ -268,6 +287,8 @@ class Agent:
             answer = str(answer).strip()
             if not answer and not used_tools and tier == "fast" \
                     and brain_cfg.get("escalate_fast_errors", True):
+                self.brain.learn_route(command, "complex",
+                                       "fast tier returned nothing")
                 tier, model = "deep", self.brain.deep_model
                 max_steps = max(max_steps, deep_steps)
                 self.log(f"brain: empty answer, retrying with {model}")
@@ -282,6 +303,9 @@ class Agent:
                 self.say(answer)
             return
 
+        if tier == "fast":
+            self.brain.learn_route(command, "complex",
+                                   "fast tier hit step limit")
         ui.answer("I stopped after several steps. Try a narrower request.",
                   "Stopped")
 

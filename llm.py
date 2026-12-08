@@ -17,6 +17,9 @@ import json
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
+
+from router_memory import RouterMemory
 
 
 class BrainError(RuntimeError):
@@ -29,6 +32,14 @@ class Brain:
         self.brain = config.get("brain", {})
         self.log = log or (lambda *_: None)
         self._opener = self._build_opener()
+        self.memory = None
+        if (self.router_model and self.router_mode != "off"
+                and bool(self.brain.get("router_learn", True))):
+            raw = str(self.brain.get("router_memory") or "router_memory.json")
+            path = Path(raw)
+            if not path.is_absolute():
+                path = Path(__file__).resolve().parent / path
+            self.memory = RouterMemory(path, log=self.log)
 
     def _build_opener(self):
         proxy = str(self.brain.get("proxy") or "").strip()
@@ -165,6 +176,26 @@ class Brain:
                         model=model)
         return (msg.get("content") or "").strip()
 
+    def recall_route(self, command):
+        """Return a learned route for an exact repeat, or ``None``."""
+        if self.memory is None:
+            return None
+        return self.memory.recall(command)
+
+    def suggest_route(self, command):
+        """Return the route of the closest learned correction, or ``None``."""
+        if self.memory is None:
+            return None
+        return self.memory.suggest(command)
+
+    def learn_route(self, command, tier, reason=""):
+        """Remember the route that actually worked for a command."""
+        if self.memory is None:
+            return
+        route = "complex" if str(tier).lower() in ("complex", "deep") \
+            else "simple"
+        self.memory.learn(command, route, reason)
+
     def route_complexity(self, command):
         """Ask the router whether this needs the fast or the deep model.
 
@@ -173,21 +204,37 @@ class Brain:
         """
         if not self.router_model or self.router_mode == "off":
             return None
+        state = {
+            "command": command,
+            "assistant": ("Seda is a voice assistant on Windows. It has "
+                          "local tools for apps, files, shell, timers and "
+                          "media, and two chat models: a fast one and a "
+                          "deep one."),
+        }
+        learned = []
+        if self.memory is not None:
+            learned = self.memory.examples(
+                command,
+                limit=int(self.brain.get("router_memory_examples", 6)))
+            if learned:
+                state["learned_routes"] = learned
+                self.log(f"router: teaching {len(learned)} learned route(s)")
+        instructions = (
+            "How much reasoning and multi-step work does this command need? "
+            "Choose simple only when one direct action or a short factual "
+            "answer will finish it; otherwise choose complex.")
+        if learned:
+            instructions += (
+                " The learned_routes in state are corrections from earlier "
+                "requests. When the command is the same or very similar to "
+                "one of them, follow that route.")
         payload = {
             "model": self.router_model,
-            "state": {
-                "command": command,
-                "assistant": ("Seda is a voice assistant on Windows. It has "
-                              "local tools for apps, files, shell, timers and "
-                              "media, and two chat models: a fast one and a "
-                              "deep one."),
-            },
+            "state": state,
             "questions": {
                 "complexity": {
                     "type": "choice",
-                    "instructions": (
-                        "How much reasoning and multi-step work does this "
-                        "command need?"),
+                    "instructions": instructions,
                     "criteria": {
                         "simple": ("One direct action, one tool at most, or a "
                                    "short factual answer"),
