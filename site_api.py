@@ -57,7 +57,9 @@ _CACHE_LOCK = threading.Lock()
 BUILTIN_SITES = {
     "digikala": {
         "label": "Digikala",
-        "aliases": ["digikala", "digi kala", "دیجی کالا", "دیجی‌کالا"],
+        "aliases": [
+            "digikala", "digi kala", "دیجی کالا", "دیجی‌کالا", "دی جی کالا",
+        ],
         "base_url": "https://api.digikala.com/discovery/api/v1/",
         "headers": {
             "Accept": "application/json",
@@ -144,7 +146,7 @@ BUILTIN_SITES = {
     },
     "youtube": {
         "label": "YouTube",
-        "aliases": ["youtube", "یوتیوب", "یوتوب"],
+        "aliases": ["youtube", "یوتیوب", "یوتوب", "یو تیوب"],
         "base_url": "https://www.youtube.com/youtubei/v1/",
         "headers": {
             "Accept": "application/json",
