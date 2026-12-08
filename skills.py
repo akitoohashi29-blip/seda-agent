@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+import pictures
 import site_api
 from intent import search_url
 
@@ -577,6 +578,10 @@ S = {"type": "string"}
 N = {"type": "number"}
 
 
+def digikala_pictures(ctx, query, count=5):
+    return pictures.show_digikala(query, ctx, count=count)
+
+
 TOOLS = {
     "open_app": Tool(
         "open_app",
@@ -678,6 +683,20 @@ TOOLS = {
     "speak": Tool(
         "speak", "Say a short line out loud with text-to-speech.",
         _params({"text": S}, ["text"]), speak),
+    "digikala_pictures": Tool(
+        "digikala_pictures",
+        "Open a fast local gallery with official Digikala product pictures, "
+        "titles, current prices, and product links. Use this when the user "
+        "asks to see photos or pictures of Digikala results.",
+        _params({
+            "query": S,
+            "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8,
+                "description": "Number of products, default 5.",
+            },
+        }, ["query"]), digikala_pictures),
     "api_sites": Tool(
         "api_sites",
         "List the fast per-site API skills currently available. Use this when "

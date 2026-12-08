@@ -115,12 +115,22 @@ BUILTIN_SITES = {
                         "path": "url.uri",
                         "prefix": "https://www.digikala.com",
                     },
+                    "image": {
+                        "path": [
+                            "images.main.url[0]",
+                            "images.main.webp_url[0]",
+                        ],
+                        "strip": True,
+                        "default": "",
+                    },
                 },
+                "hint": "Say «عکس‌هاش رو نشون بده» or «عکس دیجی‌کالا …» for official pictures.",
                 "format": "{title} — {price}",
                 "limit": 5,
                 "read": True,
                 "direct": True,
                 "status": "Searching Digikala…",
+                "cache_seconds": 180,
                 "empty": "No Digikala products matched '{query}'.",
                 "suggest": "data.related_search_words",
                 "link": "{url}",
@@ -216,6 +226,7 @@ BUILTIN_SITES = {
                 "read": True,
                 "direct": True,
                 "status": "Searching YouTube…",
+                "cache_seconds": 180,
                 "empty": "No YouTube videos matched '{query}'.",
                 "link": "{url}",
                 "command": {
@@ -780,12 +791,7 @@ def _clean_line(line):
     return line.strip(" —-|")
 
 
-def _format_result(site_key, site, action, data, values, cfg):
-    limit = action.get("limit") or cfg.get("max_results", 5)
-    try:
-        limit = max(1, min(10, int(limit)))
-    except Exception:
-        limit = 5
+def _rows_for(action, data, values, limit):
     items = _collection(data, action, limit * 4)
     rows = []
     for item in items:
@@ -815,8 +821,17 @@ def _format_result(site_key, site, action, data, values, cfg):
                      prefer.get("demote_if_title_has") or []]
             rows.sort(key=lambda row: any(
                 word in row[0].lower() for word in drops))
+    return rows[:limit]
 
-    rows = rows[:limit]
+
+def _format_result(site_key, site, action, data, values, cfg):
+    limit = action.get("limit") or cfg.get("max_results", 5)
+    try:
+        limit = max(1, min(10, int(limit)))
+    except Exception:
+        limit = 5
+    rows = _rows_for(action, data, values, limit)
+    query = _query_text(values).lower()
     label = site["label"]
     if not rows:
         empty = action.get("empty") or f"{label}: no results for {{query}}."
@@ -843,6 +858,9 @@ def _format_result(site_key, site, action, data, values, cfg):
         link = str(link_template).format_map(_SafeDict(rows[0][1])).strip()
         if link:
             lines.append(f"Top link: {link}")
+    hint = action.get("hint")
+    if hint:
+        lines.append(str(hint))
     text = "\n".join(lines)
     max_chars = int(cfg.get("max_chars", 3000))
     if max_chars > 0 and len(text) > max_chars:
@@ -1124,6 +1142,37 @@ def _confirm(ctx, title, detail):
         if log:
             log(f"site api: confirm failed: {exc}")
         return False
+
+
+def fetch_data(tool, args, ctx):
+    """Fetch raw JSON for a read-only action (used by gallery builders)."""
+    entry = TOOL_INDEX.get(tool)
+    if not entry:
+        raise ApiError(f"unknown API skill {tool!r}")
+    site_key, action = entry
+    site = SITES[site_key]
+    cfg = ((getattr(ctx, "config", None) or {}).get("site_api") or {})
+    if not cfg.get("enabled", True):
+        raise ApiError("API skills are disabled in config")
+    if not action.get("read"):
+        raise ApiError(f"{tool} is not a read action")
+    values = _coerce_args(action, args if isinstance(args, dict) else {})
+    log = getattr(ctx, "log", None) or (lambda *_: None)
+    data = _call(site_key, site, action, values, cfg, log)
+    return site, action, values, data
+
+
+def fetch_rows(tool, args, ctx, limit=None):
+    """Fetch a read action and return its extracted result rows."""
+    site, action, values, data = fetch_data(tool, args, ctx)
+    if limit is None:
+        limit = action.get("limit") or 5
+    try:
+        limit = max(1, min(20, int(limit)))
+    except Exception:
+        limit = 5
+    rows = _rows_for(action, data, values, limit)
+    return site, action, values, data, rows
 
 
 def execute_tool(tool, args, ctx):

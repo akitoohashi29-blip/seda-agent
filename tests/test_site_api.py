@@ -60,6 +60,13 @@ class Handler(BaseHTTPRequestHandler):
                                 "price": {"selling_price": 12345000},
                             },
                             "url": {"uri": "/product/1"},
+                            "images": {
+                                "main": {
+                                    "url": [
+                                        "https://cdn.example.com/phone.jpg"
+                                    ],
+                                },
+                            },
                         },
                         {
                             "title_fa": "Sample cover",
@@ -144,6 +151,9 @@ class SiteApiTests(unittest.TestCase):
                                     "path": "url.uri",
                                     "prefix": "https://example.com",
                                 },
+                                "image": {
+                                    "path": "images.main.url[0]",
+                                },
                             },
                             "format": "{title} — {price}",
                             "link": "{url}",
@@ -219,6 +229,11 @@ class SiteApiTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         site_api.reload()
+        try:
+            import skills
+            skills.register_site_tools()
+        except Exception:
+            pass
         try:
             os.unlink(cls.temp.name)
         except OSError:
@@ -333,6 +348,7 @@ class SiteApiTests(unittest.TestCase):
     def test_dynamic_tool_registration(self):
         import skills
 
+        skills.register_site_tools()
         self.assertIn("mock_search", skills.TOOLS)
         self.assertIn("mock_search", site_api.read_tools())
         self.assertIn("mock_search", site_api.direct_tools())

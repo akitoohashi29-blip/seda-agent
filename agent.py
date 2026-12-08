@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import pictures
 import site_api
 import skills
 import web
@@ -46,7 +47,9 @@ Some sites have fast API skills (tools such as digikala_search and
 youtube_search). When one fits, call it first: it returns the site data in one
 step without Chrome. For example, "search Digikala for S22 Ultra" or "توی
 دیجی‌کالا سرچ کن S22 اولترا" should call digikala_search with the product
-words, not open the site. Use the browser tools only when no API skill fits,
+words, not open the site. When the user asks for pictures, photos, or images
+of Digikala products, call digikala_pictures: it opens a gallery of the
+official product images. Use the browser tools only when no API skill fits,
 when the user asks to see or click the actual page, or when the task needs a
 login, checkout, or other on-page interaction.
 You can control a real Chrome window. When the user asks to open, use, read, or
@@ -73,7 +76,7 @@ STATUS = {
     "browser_navigate": "Opening page…", "browser_snapshot": "Reading page…",
     "browser_click": "Clicking…", "browser_type": "Typing…",
     "browser_press": "Working…", "browser_scroll": "Scrolling…",
-    "browser_back": "Going back…",
+    "browser_back": "Going back…", "digikala_pictures": "Getting pictures…",
 }
 
 SILENT_RESULTS = {"read_file", "list_dir", "run_shell", "clipboard"}
@@ -83,6 +86,12 @@ BROWSER_TOOLS = {
     "browser_navigate", "browser_snapshot", "browser_click", "browser_type",
     "browser_press", "browser_scroll", "browser_back",
 }
+
+
+def fast_site_command(command, last_digikala_query=""):
+    """Match an obvious site search/picture command without the model."""
+    return (pictures.match_command(command, last_digikala_query)
+            or site_api.match_command(command))
 
 
 def status_for_tool(name):
@@ -132,6 +141,7 @@ class Agent:
         self.log = log or (lambda *_: None)
         self.brain = Brain(config, log=self.log)
         self.history = []
+        self.last_digikala_query = ""
         self.cloud = is_cloud(config)
         learn_cfg = config.get("learning", {})
         self.match_confidence = float(learn_cfg.get("match_confidence", 0.6))
@@ -188,7 +198,7 @@ class Agent:
 
         ctx = self._context(ui)
         if self.cfg.get("site_api", {}).get("enabled", True):
-            fast = site_api.match_command(command)
+            fast = fast_site_command(command, self.last_digikala_query)
             if fast is not None:
                 tool, args = fast
                 ui.update("", status_for_tool(tool))
@@ -201,6 +211,10 @@ class Agent:
                     return True
                 if not result.startswith("ERROR:"):
                     self.log(f"site api: fast path {tool}")
+                    if tool in ("digikala_search", "digikala_pictures"):
+                        query = str(args.get("query") or "").strip()
+                        if query:
+                            self.last_digikala_query = query
                     if cancel.is_set():
                         return True
                     self._finish(command, result, "Done", ui)
@@ -449,6 +463,7 @@ class Agent:
             hidden.update(BROWSER_TOOLS)
         if not self.cfg.get("site_api", {}).get("enabled", True):
             hidden.update(skills.SITE_TOOL_NAMES)
+            hidden.add("digikala_pictures")
         if not hidden:
             return specs
         return [spec for spec in specs

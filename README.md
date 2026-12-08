@@ -276,9 +276,15 @@ Two site actions are built in:
   prices, with a product link. Persian and English queries work.
 - `youtube_search(query)` — YouTube video titles, channels, durations, and
   watch links.
+- `digikala_pictures(query, count)` — a separate local gallery with the
+  official product images, titles, current prices, and product links.
 
 There is also `api_sites`, which lists the loaded actions; ask “what API skills
-do you have?”.
+do you have?”. Ask for pictures with the product words (“عکس دیجی‌کالا S22
+اولترا” or “pictures of S22 Ultra on Digikala”), or just say “عکس‌هاش رو نشون
+بده” after a search, and Siri opens a local gallery immediately. The page
+points at the official listing images, so the browser loads them straight from
+Digikala’s CDN. There is no screenshot or generated artwork.
 
 The model is told to prefer these tools. Clear commands such as “search
 Digikala for S22 Ultra”, “توی دیجی‌کالا سرچ کن S22 اولترا”, or “یوتیوب lofi”
@@ -441,6 +447,7 @@ Check the connection without starting the hotkey:
 | `web_search` | Open a DuckDuckGo search (it cannot read the results) | — |
 | `digikala_search` | Search Digikala products through its JSON API | — |
 | `youtube_search` | Search YouTube through its JSON API | — |
+| `digikala_pictures` | Open a gallery of official Digikala product pictures | — |
 | `api_sites` | List the loaded fast site API actions | — |
 | `browser_navigate` | Open a URL in the controlled browser and read the page | — |
 | `browser_snapshot` | Read the current page's text and interactive elements | — |
@@ -674,6 +681,7 @@ agent.py             Jev-first task pipeline, local intents, model tool loop
 intent.py            wake words and the offline command parser
 skills.py            local tools, confirmations, file sandbox
 site_api.py          fast JSON API skills and custom recipe loader
+pictures.py          official-image gallery builder for API results
 web.py               Playwright browser worker and page snapshots
 site_memory.py       learned website workflows, keyed by domain
 task_memory.py       learned task catalog and replay plans
