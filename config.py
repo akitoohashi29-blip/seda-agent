@@ -105,7 +105,7 @@ DEFAULTS = {
     "ui": {
         "answer_hold_seconds": 9.0,
         "confirm_timeout": 60.0,
-        "max_answer_lines": 10,
+        "max_answer_lines": 12,
     },
 }
 

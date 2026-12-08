@@ -18,9 +18,12 @@ Hold the hotkey and speak normally to dictate. Start the sentence with **Siri**
   else is pasted as dictation, exactly as before.
 - **Local tools, no model required** — open apps and sites, web search, timers,
   media/volume keys, clipboard, files, and PowerShell.
-- **Real website control** — a Playwright-driven Edge/Chrome window can read a
-  page, click, type, scroll, and press keys. Page text is treated as data, not
-  instructions.
+- **Chat-style answers** — with a brain configured, Siri answers questions and
+  explains things like a compact ChatGPT, while still acting on the computer
+  when you ask for an action.
+- **Real website control** — a Playwright-driven Chrome (or Edge) window can
+  open the actual site, read its DOM, click, type, scroll, and navigate. Page
+  text is treated as data, not instructions.
 - **Optional brain** — any OpenAI-compatible chat API (OpenAI, OpenRouter,
   DeepSeek, Groq, LM Studio…) or a local Ollama server. The model can call the
   same local tools.
@@ -44,7 +47,7 @@ Hold the hotkey and speak normally to dictate. Start the sentence with **Siri**
 - Python 3.12, 64-bit
 - A microphone
 - ~40 MB for the bundled speech model and engine
-- Microsoft Edge or Google Chrome for website control
+- Google Chrome (preferred) or Microsoft Edge for website control
 - Optional: ~0.5 GB for the local Whisper `small` model
 - A brain is optional: an API key **or** [Ollama](https://ollama.com/) locally
 
@@ -65,9 +68,10 @@ py -3.12 -m venv .venv
 
 Or double-click `start.bat` after creating the virtual environment.
 
-`requirements.txt` installs the Playwright Python package. The app drives the
-Edge or Chrome already installed on Windows, so there is no extra browser
-download. If you prefer Playwright's bundled Chromium, run
+`requirements.txt` installs the Playwright Python package. The app drives Chrome
+first, then Edge, using the browser already installed on Windows, so there is no
+extra browser download. Set `"web": {"browser": "chrome"}` to require Chrome. If
+you prefer Playwright's bundled Chromium, run
 `.venv\Scripts\playwright install chromium` and set `"web": {"browser": "chromium"}`.
 
 For the optional local Whisper speech model:
@@ -105,6 +109,7 @@ Siri, open Chrome
 Siri, open the calculator
 Siri, open example.com
 Siri, open amazon.com and search for usb hub
+Siri, explain how a lithium battery works
 Siri, set a timer for 5 minutes
 Siri, what time is it
 Siri, read notes.txt
@@ -247,9 +252,11 @@ commands, answers, and tool arguments. Delete it to forget everything, or set
 
 ### Websites and learned site workflows
 
-Browser tasks use a visible Edge or Chrome window controlled through Playwright.
-The window has its own local profile in `.siri-browser`, so logins can survive
-restarts without touching your normal browser profile. The tools are:
+Browser tasks use a visible Chrome window (falling back to Edge) controlled
+through Playwright. The window has its own local profile in `.siri-browser`, so
+logins can survive restarts without touching your normal browser profile. Page
+elements are found through the DOM by ARIA role and accessible name, which is
+the same tree screen readers use. The tools are:
 
 - `browser_navigate` — open a URL and return the page title, visible text, and
   named interactive elements. If the model does not know a site's address, it
@@ -393,7 +400,7 @@ output, and a read-only allow-list for commands that do not need confirmation.
 | `learning.catalog_size` | `30` | Tasks sent to Jev per request |
 | `learning.answer_ttl_hours` | `168` | Saved answer lifetime |
 | `web.enabled` | `true` | Enable the controlled browser and site memory |
-| `web.browser` | `auto` | `auto`, `msedge`, `chrome`, or `chromium` |
+| `web.browser` | `auto` | `auto` prefers Chrome, then Edge; or force `chrome`, `msedge`, `chromium` |
 | `web.browser_path` | empty | Explicit browser executable, if auto-detection fails |
 | `web.headless` | `false` | Show the controlled browser window |
 | `web.profile` | `.siri-browser` | Persistent login/cookie profile (git-ignored) |
@@ -428,7 +435,7 @@ output, and a read-only allow-list for commands that do not need confirmation.
 | `agent.history_turns` | `8` | Conversation messages sent to the brain |
 | `ui.answer_hold_seconds` | `9.0` | Base time the answer stays on screen |
 | `ui.confirm_timeout` | `60.0` | Confirmation auto-cancels after this |
-| `ui.max_answer_lines` | `10` | Card height cap |
+| `ui.max_answer_lines` | `12` | Card height cap (more room for chat answers) |
 
 ## Text-to-speech
 

@@ -5,7 +5,7 @@ The rest of the app only imports this module when a browser tool is actually
 called. Playwright is started once in a dedicated worker thread, because its
 synchronous API is not thread-safe and the assistant runs tool calls from a
 different thread. The browser uses a local persistent profile so logins can
-survive restarts, and it prefers the Edge or Chrome already installed on
+survive restarts, and it prefers the Chrome (then Edge) already installed on
 Windows instead of downloading a second browser.
 """
 
@@ -297,7 +297,7 @@ class _WorkerSession:
                 errors.append(str(exc).splitlines()[0][:220])
         self._stop_playwright()
         raise BrowserError(
-            "Could not start Edge, Chrome, or Chromium. " + " | ".join(errors))
+            "Could not start Chrome, Edge, or Chromium. " + " | ".join(errors))
 
     def _launch_options(self):
         requested = str(self.web_cfg.get("browser") or "auto").lower()
@@ -311,13 +311,13 @@ class _WorkerSession:
         elif requested == "chromium":
             yield {}
         elif requested == "auto":
-            yield {"channel": "msedge"}
             yield {"channel": "chrome"}
+            yield {"channel": "msedge"}
             for path in (
-                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-                r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
                 r"C:\Program Files\Google\Chrome\Application\chrome.exe",
                 r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
             ):
                 if os.path.exists(path):
                     yield {"executable_path": path}
