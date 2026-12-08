@@ -12,6 +12,7 @@ Usage:
     python seda.py --demo agent        # visual demo, no hotkey or model
     python seda.py --check-brain       # test the configured brain
     python seda.py --check-web         # test the browser tools
+    python seda.py --check-api         # test Digikala and YouTube API skills
     python seda.py --selftest          # test files, shell, timers, TTS
 """
 
@@ -32,6 +33,8 @@ import numpy as np
 import pyperclip
 import sounddevice as sd
 
+import site_api
+import skills
 import web
 from agent import Agent
 from config import brain_ready, is_cloud, load as load_config, masked_key
@@ -797,6 +800,24 @@ def check_brain():
     return code
 
 
+def check_api():
+    site_cfg = cfg.get("site_api", {})
+    print(f"enabled  : {site_cfg.get('enabled', True)}")
+    print(f"recipes  : {site_cfg.get('path') or 'api_skills.json'}")
+    print(f"proxy    : {site_cfg.get('proxy') or '(system)'}")
+    if not site_cfg.get("enabled", True):
+        print("Site API skills are disabled in config.json.")
+        return 0
+    count = len(site_api.TOOL_INDEX)
+    print(f"skills   : {count} action(s)")
+    if not count:
+        print("No site API skills were loaded.")
+        return 1
+    ok = site_api.check(cfg, log=print)
+    print("API CHECK", "PASS" if ok else "FAIL")
+    return 0 if ok else 1
+
+
 def check_web():
     import shutil
     import tempfile
@@ -848,6 +869,8 @@ def main():
                         help="test the configured model and exit")
     parser.add_argument("--check-web", action="store_true",
                         help="test the controlled browser and exit")
+    parser.add_argument("--check-api", action="store_true",
+                        help="test the fast site API skills and exit")
     parser.add_argument("--download-stt", action="store_true",
                         help="download the local Whisper model and exit")
     parser.add_argument("--selftest", action="store_true",
@@ -857,6 +880,7 @@ def main():
     args = parser.parse_args()
 
     cfg = load_config()
+    skills.configure_site_api(cfg, log=log)
     if args.no_tts:
         cfg["tts"]["enabled"] = False
     if args.hotkey:
@@ -885,6 +909,9 @@ def main():
 
     if args.check_web:
         return check_web()
+
+    if args.check_api:
+        return check_api()
 
     speaker = Speaker(cfg, log=log)
     if args.selftest:
@@ -952,6 +979,10 @@ def main():
                        else "Playwright is not installed"))
     else:
         log("web: disabled")
+    if cfg.get("site_api", {}).get("enabled", True):
+        log(f"site api: {len(site_api.TOOL_INDEX)} action(s) ready")
+    else:
+        log("site api: disabled")
 
     stt_backend = (cfg.get("stt", {}).get("backend") or "tinyasr").lower()
     if stt_backend not in ("tinyasr", "whisper"):

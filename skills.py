@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+import site_api
 from intent import search_url
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -677,7 +678,48 @@ TOOLS = {
     "speak": Tool(
         "speak", "Say a short line out loud with text-to-speech.",
         _params({"text": S}, ["text"]), speak),
+    "api_sites": Tool(
+        "api_sites",
+        "List the fast per-site API skills currently available. Use this when "
+        "unsure whether a site can be searched without the browser.",
+        _params({}, []), lambda ctx: site_api.describe()),
 }
+
+SITE_TOOL_NAMES = set()
+
+
+def register_site_tools():
+    """(Re)build the dynamic tools from site_api's current recipes."""
+    for name in list(SITE_TOOL_NAMES):
+        TOOLS.pop(name, None)
+    SITE_TOOL_NAMES.clear()
+    for spec in site_api.tool_specs():
+        function = spec.get("function") or {}
+        name = str(function.get("name") or "")
+        if not name or name in TOOLS:
+            continue
+
+        def handler(ctx, _name=name, **kwargs):
+            return site_api.execute_tool(_name, kwargs, ctx)
+
+        TOOLS[name] = Tool(
+            name,
+            str(function.get("description") or ""),
+            function.get("parameters") or _params({}, []),
+            handler,
+            dangerous=bool(spec.get("_risky")),
+        )
+        SITE_TOOL_NAMES.add(name)
+
+
+def configure_site_api(config, log=None):
+    """Reload custom recipes after config.json has been read."""
+    site_cfg = (config or {}).get("site_api") or {}
+    site_api.reload(site_cfg.get("path") or None, log=log)
+    register_site_tools()
+
+
+register_site_tools()
 
 
 def tool_specs():

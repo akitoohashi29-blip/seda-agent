@@ -66,6 +66,17 @@ DEFAULTS = {
         "max_sites": 40,
         "max_recipes": 8,
     },
+    "site_api": {
+        "enabled": True,
+        "path": "api_skills.json",  # optional extra site recipes
+        "timeout": 20,
+        "cache_seconds": 60,
+        "max_results": 5,
+        "max_chars": 3000,
+        "proxy": "",  # empty = system, "direct" = none, or a proxy URL
+        "insecure_ssl": False,
+        "user_agent": "",
+    },
     "tts": {
         "enabled": True,
         "voice": "",

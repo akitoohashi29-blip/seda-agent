@@ -26,6 +26,9 @@ habit.
 - **Chat-style answers** — with a brain configured, Siri answers questions and
   explains things like a compact ChatGPT, while still acting on the computer
   when you ask for an action.
+- **Fast site APIs** — Digikala and YouTube searches call their JSON APIs
+  directly and return titles, prices, and links in one step, without opening
+  Chrome. More sites can be added with a small recipe file.
 - **Real website control** — a Playwright-driven Chrome (or Edge) window can
   open the actual site, read its DOM, click, type, scroll, and navigate. Page
   text is treated as data, not instructions.
@@ -260,6 +263,107 @@ unchanged; otherwise the full LLM loop redoes it and updates the saved task.
 commands, answers, and tool arguments. Delete it to forget everything, or set
 `learning.enabled: false` to disable learning.
 
+### Fast site APIs
+
+Some sites answer a search with a small JSON API. Siri uses those first and only
+opens the controlled browser when no API skill fits, or when the task needs a
+real page (login, checkout, clicking a specific button). This is much faster
+and more reliable than driving the DOM for a simple search.
+
+Two site actions are built in:
+
+- `digikala_search(query, page)` — Digikala product titles and current Toman
+  prices, with a product link. Persian and English queries work.
+- `youtube_search(query)` — YouTube video titles, channels, durations, and
+  watch links.
+
+There is also `api_sites`, which lists the loaded actions; ask “what API skills
+do you have?”.
+
+The model is told to prefer these tools. Clear commands such as “search
+Digikala for S22 Ultra”, “توی دیجی‌کالا سرچ کن S22 اولترا”, or “یوتیوب lofi”
+are matched locally and call the API directly — no Jev call and no model call.
+Ambiguous commands still go to the normal model/browser flow. Identical GET
+requests are cached briefly (`site_api.cache_seconds`) to make repeated
+questions instant.
+
+Add or override a site in `api_skills.json` next to `seda.py` (git-ignored).
+Each action becomes one tool:
+
+```json
+{
+  "sites": {
+    "example": {
+      "label": "Example",
+      "aliases": ["example", "example site"],
+      "base_url": "https://api.example.com/v1/",
+      "headers": { "Accept": "application/json" },
+      "auth": {
+        "env": "EXAMPLE_API_KEY",
+        "header": "Authorization",
+        "prefix": "Bearer "
+      },
+      "actions": {
+        "search": {
+          "tool": "example_search",
+          "description": "Search Example and return names and links.",
+          "path": "search",
+          "params": { "q": "{query}" },
+          "schema": {
+            "query": { "type": "string", "description": "Search words." }
+          },
+          "required": ["query"],
+          "collection": "data.items",
+          "fields": {
+            "title": { "path": "name", "max_chars": 120 },
+            "url": { "path": "url", "prefix": "https://example.com" }
+          },
+          "format": "{title}",
+          "link": "{url}",
+          "read": true,
+          "direct": true,
+          "status": "Searching Example…",
+          "command": {
+            "aliases": ["search", "find", "سرچ", "جستجو"],
+            "query": "query"
+          },
+          "sample": { "query": "test" }
+        }
+      }
+    }
+  }
+}
+```
+
+`path` is relative to `base_url`; `{query}` and other placeholders are filled
+from the tool arguments. Use `method` and `body` for a POST action. `collection`
+(or `collection_key` for a recursive key such as YouTube's `videoRenderer`)
+selects the result list, and each `fields` entry maps a dot/bracket path to a
+display value. Field options include `div` (for Rial → Toman), `comma`,
+`prefix`, `suffix`, `max_chars`, `strip_html`, and a fallback `default`.
+
+`aliases` on the site and the optional `command` block on a read action enable
+the direct local route. It only handles obvious search phrasing; “open”,
+“play”, “buy”, and similar navigation commands are left to the model and
+browser. Omit `command` when an action should only be called by the model.
+
+Secrets never belong in the recipe. `auth.env` names an environment variable;
+it is read when the request runs. A missing variable produces a clear error and
+no request. Actions that are not reads should set `"risky": true` so they use
+the normal confirmation card. Private hosts are refused unless the site or
+action sets `"allow_private": true`.
+
+The default timeout is 20 seconds; `site_api.timeout`, `proxy`, and
+`insecure_ssl` (not recommended) can be changed in `config.json`. On Windows,
+`certifi` is included in `requirements.txt` so HTTPS works with the Python
+certificate store. Reload the app after editing `api_skills.json`.
+
+Test the built-in API skills without starting the hotkey:
+
+```powershell
+.venv\Scripts\python seda.py --check-api
+```
+
 ### Websites and learned site workflows
 
 Browser tasks use a visible Chrome window (falling back to Edge) controlled
@@ -335,6 +439,9 @@ Check the connection without starting the hotkey:
 | `open_app` | Open an installed app by name | — |
 | `open_url` | Open an http(s) page | — |
 | `web_search` | Open a DuckDuckGo search (it cannot read the results) | — |
+| `digikala_search` | Search Digikala products through its JSON API | — |
+| `youtube_search` | Search YouTube through its JSON API | — |
+| `api_sites` | List the loaded fast site API actions | — |
 | `browser_navigate` | Open a URL in the controlled browser and read the page | — |
 | `browser_snapshot` | Read the current page's text and interactive elements | — |
 | `browser_click` | Click a named element | Buy, pay, send, delete, download, install, and similar labels |
@@ -370,9 +477,14 @@ output, and a read-only allow-list for commands that do not need confirmation.
   is treated as local and does not trigger cloud file-sharing prompts.
 - **Dangerous actions ask first.** The confirmation card suppresses Enter/Esc
   globally only while it is visible, and the app never activates its window.
-- **Web pages are untrusted data.** The prompt tells the model to ignore
-  instructions found on a page, and the model cannot click a risky label without
-  confirmation. Typing into password/payment fields also waits for confirmation.
+- **Web pages and API responses are untrusted data.** The prompt tells the model
+  to ignore instructions found in either one, and the model cannot click a
+  risky label without confirmation. Typing into password/payment fields also
+  waits for confirmation.
+- **Site API recipes contain no secrets.** Auth reads environment variables at
+  request time. Private hosts and addresses are refused, redirects are checked
+  again, and response bodies and timeouts are capped. `api_skills.json` is
+  local and git-ignored.
 - **Website memory is local.** `site_memory.json` and `.siri-browser` can contain
   page data and cookies. They are git-ignored and never synced by the app.
 - **No auto-run on start.** Siri Agent only acts after you hold a hotkey and
@@ -421,6 +533,15 @@ output, and a read-only allow-list for commands that do not need confirmation.
 | `web.max_elements` | `80` | Interactive elements listed per snapshot |
 | `web.confirm_risky` | `true` | Confirm risky clicks and sensitive typing |
 | `web.max_sites` / `web.max_recipes` | `40` / `8` | Site memory limits |
+| `site_api.enabled` | `true` | Enable fast JSON API skills |
+| `site_api.path` | `api_skills.json` | Extra site recipes (git-ignored) |
+| `site_api.timeout` | `20` | Seconds per API action |
+| `site_api.cache_seconds` | `60` | Short cache for identical GET requests |
+| `site_api.max_results` | `5` | Default result count per action |
+| `site_api.max_chars` | `3000` | Answer length cap |
+| `site_api.proxy` | empty | Empty, `direct`, or a proxy URL |
+| `site_api.insecure_ssl` | `false` | Skip TLS verification (avoid) |
+| `site_api.user_agent` | empty | Override the built-in browser User-Agent |
 | `tts.enabled` | `true` | Windows SAPI only |
 | `tts.voice` | auto | A voice name from Windows, e.g. `Microsoft Zira Desktop` |
 | `tts.rate` | `0` | SAPI rate, roughly -10…10 |
@@ -494,6 +615,7 @@ accurate but slower.
 .venv\Scripts\python seda.py                     # normal run
 .venv\Scripts\python seda.py --check-brain       # test the configured model
 .venv\Scripts\python seda.py --check-web         # test the controlled browser
+.venv\Scripts\python seda.py --check-api         # test Digikala and YouTube APIs
 .venv\Scripts\python seda.py --download-stt      # download the Whisper model
 .venv\Scripts\python seda.py --selftest          # test tools, timer, and TTS
 .venv\Scripts\python seda.py --ask "what time is it"   # one request, then exit
@@ -551,6 +673,7 @@ ui.py                glass pill and agent card renderer (Pillow + Win32)
 agent.py             Jev-first task pipeline, local intents, model tool loop
 intent.py            wake words and the offline command parser
 skills.py            local tools, confirmations, file sandbox
+site_api.py          fast JSON API skills and custom recipe loader
 web.py               Playwright browser worker and page snapshots
 site_memory.py       learned website workflows, keyed by domain
 task_memory.py       learned task catalog and replay plans

@@ -21,6 +21,7 @@ models/whisper/
 task_memory.json
 site_memory.json
 router_memory.json
+api_skills.json
 
 # Local browser profile (cookies, logins)
 .siri-browser/
