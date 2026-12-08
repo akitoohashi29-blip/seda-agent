@@ -21,6 +21,9 @@ Hold the hotkey and speak normally to dictate. Start the sentence with **Seda**
 - **Optional brain** — any OpenAI-compatible chat API (OpenAI, OpenRouter,
   DeepSeek, Groq, LM Studio…) or a local Ollama server. The model can call the
   same local tools.
+- **Local speech models** — the bundled tinyasr engine is offline and streams
+  English + Persian text as you speak. An optional Whisper model is available
+  for higher accuracy; it also runs entirely on the machine.
 - **Text-to-speech** — answers are spoken with the Windows SAPI voices already
   installed. No cloud TTS, no extra package.
 - **Confirmation card** — shell commands, file writes, insertions, and sharing
@@ -34,6 +37,7 @@ Hold the hotkey and speak normally to dictate. Start the sentence with **Seda**
 - Python 3.12, 64-bit
 - A microphone
 - ~40 MB for the bundled speech model and engine
+- Optional: ~0.5 GB for the local Whisper `small` model
 - A brain is optional: an API key **or** [Ollama](https://ollama.com/) locally
 
 The original Seda can stay installed. Seda Agent is a separate app with its own
@@ -51,6 +55,16 @@ py -3.12 -m venv .venv
 ```
 
 Or double-click `start.bat` after creating the virtual environment.
+
+For the optional local Whisper speech model:
+
+```powershell
+.venv\Scripts\python -m pip install -r requirements-stt.txt
+.venv\Scripts\python seda.py --download-stt
+```
+
+Then set `"stt": { "backend": "whisper" }` in `config.json`. Without this, the
+bundled tinyasr engine is used and no extra download is needed.
 
 On first start the app runs with `provider: "none"`: dictation and all local
 tools work, but free-form questions get a short "add a brain" notice.
@@ -118,7 +132,8 @@ Copy `config.example.json` to `config.json` (it is git-ignored) and edit the
   "brain": {
     "provider": "openai",
     "base_url": "https://api.openai.com/v1",
-    "model": "gpt-4o-mini",
+    "model": "gpt-4.1-mini",
+    "fast_model": "gpt-4o-mini",
     "api_key": "sk-..."
   }
 }
@@ -130,28 +145,78 @@ Prefer keeping the key out of the file:
 setx SEDA_API_KEY "sk-..."   # new terminals
 ```
 
-The app also reads `SEDA_BRAIN_PROVIDER`, `SEDA_BRAIN_BASE_URL`, and
-`SEDA_BRAIN_MODEL`. Works with OpenRouter, DeepSeek, Groq, LM Studio, and other
-servers that implement `/chat/completions` with tool calling.
+The app also reads `SEDA_BRAIN_PROVIDER`, `SEDA_BRAIN_BASE_URL`,
+`SEDA_BRAIN_MODEL`, `SEDA_BRAIN_FAST_MODEL`, and `SEDA_BRAIN_ROUTER_MODEL`.
+Works with OpenRouter, DeepSeek, Groq, LM Studio, and other servers that
+implement `/chat/completions` with tool calling.
+
+### Two-model routing (optional)
+
+Set `fast_model` to a cheap model for short, single-step requests and keep
+`model` for multi-step work. Local intents still never touch the API. A short
+local heuristic chooses the tier; an optional System One router such as
+[Jev](https://typesafe.ai) can decide the ambiguous English cases:
+
+```json
+{
+  "brain": {
+    "provider": "openai",
+    "base_url": "https://api.gapgpt.ir/v1",
+    "model": "gpt-4.1-mini",
+    "fast_model": "gpt-4o-mini",
+    "router_model": "typesafe/jev-1.14",
+    "router_mode": "auto",
+    "api_key": "..."
+  }
+}
+```
+
+Jev is not a chat model: the app calls `POST /v1/systemone` for it, separately
+from `/chat/completions`. `router_mode: "auto"` consults it only when the
+heuristic is unsure, `"always"` routes every English request, and `"off"`
+disables it. Persian uses the local heuristic. If the fast model fails before
+calling a tool, the request is retried on the deep model. `fast_max_steps`
+caps tool rounds on the fast tier.
+
+```json
+{
+  "brain": {
+    "router_confidence": 0.6,
+    "fast_max_steps": 3,
+    "escalate_fast_errors": true,
+    "proxy": "direct"
+  }
+}
+```
+
+`proxy` is empty for the system proxy, `"direct"` to bypass one, or an explicit
+URL such as `"http://127.0.0.1:8080"`.
 
 ### Ollama (fully local)
 
+Install [Ollama](https://ollama.com/) and pull a small model that fits the
+machine. `qwen2.5:3b` is a good balance for English, Persian, and tool calling
+on a laptop with 8 GB of RAM:
+
 ```powershell
-ollama pull llama3.1
-ollama serve
+ollama pull qwen2.5:3b
 ```
+
+Ollama starts with Windows after installation. Add this to `config.json`:
 
 ```json
 {
   "brain": {
     "provider": "ollama",
     "base_url": "http://127.0.0.1:11434/v1",
-    "model": "llama3.1"
+    "model": "qwen2.5:3b"
   }
 }
 ```
 
-Use a model that supports tool calling (for example `llama3.1` or `qwen2.5`).
+`llama3.2:3b` and `qwen3:1.7b` are other lightweight options. Larger models
+work too, but they need more RAM and are slower on CPU. Use a model that
+supports tool calling if you want the assistant to control the computer.
 
 Check the connection without starting the hotkey:
 
@@ -185,6 +250,8 @@ output, and a read-only allow-list for commands that do not need confirmation.
 ## Safety and privacy
 
 - **Dictation is offline.** Audio and transcripts never leave the machine.
+  The optional Whisper model is downloaded once, then runs locally. Set
+  `stt.local_files_only` to `true` to guarantee the app never fetches it again.
 - **Local tools are offline.** With `provider: "none"`, nothing is sent to a
   network service at all.
 - **A cloud brain receives the request.** With a remote provider, the spoken
@@ -210,17 +277,31 @@ output, and a read-only allow-list for commands that do not need confirmation.
 | `wake_words` | `seda`, `hey seda`, `صدا`, … | Matched at the start of the utterance |
 | `brain.provider` | `none` | `none`, `openai`, or `ollama` |
 | `brain.base_url` | OpenAI | Any OpenAI-compatible `/v1` endpoint |
-| `brain.model` | `gpt-4o-mini` | Must support tool calling for free-form actions |
+| `brain.model` | `gpt-4.1-mini` | Deep tier; must support tool calling for free-form actions |
+| `brain.fast_model` | `gpt-4o-mini` | Cheap tier for short requests; falls back to `model` |
 | `brain.api_key` | empty | Prefer `SEDA_API_KEY` |
 | `brain.temperature` | `0.2` | |
-| `brain.max_steps` | `5` | Tool-call rounds per request |
+| `brain.max_steps` | `5` | Tool-call rounds on the deep tier |
+| `brain.fast_max_steps` | `3` | Tool-call rounds on the fast tier |
 | `brain.timeout` | `60` | Seconds per HTTP request |
+| `brain.proxy` | empty | Empty, `direct`, or a proxy URL |
+| `brain.router_model` | empty | e.g. `typesafe/jev-1.14` (System One endpoint) |
+| `brain.router_mode` | `auto` | `auto`, `always`, or `off` |
+| `brain.router_confidence` | `0.6` | Below this, use the local heuristic |
+| `brain.router_timeout` | `20` | Seconds per router request |
+| `brain.escalate_fast_errors` | `true` | Retry on the deep model before any tool runs |
 | `tts.enabled` | `true` | Windows SAPI only |
 | `tts.voice` | auto | A voice name from Windows, e.g. `Microsoft Zira Desktop` |
 | `tts.rate` | `0` | SAPI rate, roughly -10…10 |
 | `tts.volume` | `100` | 0…100 |
 | `tts.max_chars` | `700` | Longer answers are trimmed for speech |
 | `tts.speak_answers` | `true` | Speak local and model answers |
+| `stt.backend` | `tinyasr` | `tinyasr` (bundled, streaming) or `whisper` |
+| `stt.whisper_model` | `small` | `base`, `small`, or `medium` |
+| `stt.device` | `cpu` | `cpu` or `cuda` when CTranslate2 supports it |
+| `stt.compute_type` | `int8` | `int8`, `int8_float16`, `float16`, or `float32` |
+| `stt.language` | empty | Empty detects English/Persian; or force `en` / `fa` |
+| `stt.local_files_only` | `false` | Set `true` after the model is downloaded |
 | `agent.allow_shell` | `true` | Disable to remove shell access entirely |
 | `agent.confirm_shell` | `true` | |
 | `agent.confirm_write` | `true` | |
@@ -247,11 +328,41 @@ answer is shown on screen without speech. To add voices, open **Settings →
 Time & language → Speech → Add voices** (availability depends on the Windows
 edition). You can pin a voice with `tts.voice`.
 
+## Local speech-to-text (Whisper)
+
+The default `tinyasr` engine is already fully local: it streams English and
+Persian as you speak and ships with the app. For higher accuracy, install the
+optional Whisper backend:
+
+```powershell
+.venv\Scripts\python -m pip install -r requirements-stt.txt
+.venv\Scripts\python seda.py --download-stt
+```
+
+Then set this in `config.json`:
+
+```json
+{
+  "stt": {
+    "backend": "whisper",
+    "whisper_model": "small"
+  }
+}
+```
+
+The model is downloaded once into `models/whisper` and can then be used
+offline. Set `stt.local_files_only` to `true` to forbid any network access.
+Whisper transcribes after you release the hotkey, so there is a short
+"Transcribing…" pause instead of a live word-by-word preview. On this class of
+CPU, `small` is a good trade-off; `base` is faster and `medium` is more
+accurate but slower.
+
 ## Command line
 
 ```powershell
 .venv\Scripts\python seda.py                     # normal run
 .venv\Scripts\python seda.py --check-brain       # test the configured model
+.venv\Scripts\python seda.py --download-stt      # download the Whisper model
 .venv\Scripts\python seda.py --selftest          # test tools, timer, and TTS
 .venv\Scripts\python seda.py --ask "Seda, what time is it"  # one request, then exit
 .venv\Scripts\python seda.py --demo agent        # visual demo, no hotkey

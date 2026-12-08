@@ -16,12 +16,20 @@
   "brain": {
     "provider": "none",
     "base_url": "https://api.openai.com/v1",
-    "model": "gpt-4o-mini",
+    "model": "gpt-4.1-mini",
+    "fast_model": "gpt-4o-mini",
     "api_key": "",
     "api_key_env": "SEDA_API_KEY",
     "temperature": 0.2,
     "max_steps": 5,
-    "timeout": 60
+    "fast_max_steps": 3,
+    "timeout": 60,
+    "proxy": "",
+    "router_model": "",
+    "router_mode": "auto",
+    "router_confidence": 0.6,
+    "router_timeout": 20,
+    "escalate_fast_errors": true
   },
 
   "tts": {
@@ -31,6 +39,19 @@
     "volume": 100,
     "max_chars": 700,
     "speak_answers": true
+  },
+
+  "stt": {
+    "backend": "tinyasr",
+    "whisper_model": "small",
+    "download_root": "models/whisper",
+    "device": "cpu",
+    "compute_type": "int8",
+    "cpu_threads": 0,
+    "language": "",
+    "beam_size": 5,
+    "vad_filter": true,
+    "local_files_only": false
   },
 
   "agent": {

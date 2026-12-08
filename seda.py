@@ -16,6 +16,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import copy
 import ctypes
 import json
 import sys
@@ -33,6 +34,7 @@ from agent import Agent
 from config import brain_ready, is_cloud, load as load_config, masked_key
 from intent import strip_wake
 from llm import Brain, BrainError
+from stt import WhisperSTT
 from tts import Speaker
 from ui import GlassPopup
 
@@ -211,6 +213,8 @@ capturing = False
 paused = False
 stream = None
 session = None
+whisper_stt = None
+stt_backend = "tinyasr"
 worker_thread = None
 audio_buffer = []
 total_samples = 0
@@ -238,6 +242,10 @@ def take_audio():
         arr = np.concatenate(audio_buffer)
         audio_buffer.clear()
         return arr.flatten()
+
+
+def whisper_active():
+    return stt_backend == "whisper" and whisper_stt is not None
 
 
 def worker(gen, sess):
@@ -270,19 +278,11 @@ def worker(gen, sess):
             log(f"stream error: {exc}")
 
 
-def finalize(audio, gen, sess):
+def deliver_text(text, gen):
     global pasting
     if gen != generation:
         return
-    if audio.size:
-        try:
-            state.apply(engine.push(sess, np.ascontiguousarray(audio,
-                                                               dtype=np.float32)))
-        except Exception:
-            pass
-    if sess:
-        state.apply(engine.finish(sess))
-    text = state.text
+    text = (text or "").strip()
     if not text:
         popup.hide()
         return
@@ -298,6 +298,38 @@ def finalize(audio, gen, sess):
     finally:
         pasting = False
     popup.done()
+
+
+def finalize(audio, gen, sess):
+    if gen != generation:
+        return
+    if audio.size:
+        try:
+            state.apply(engine.push(sess, np.ascontiguousarray(audio,
+                                                               dtype=np.float32)))
+        except Exception:
+            pass
+    if sess:
+        state.apply(engine.finish(sess))
+    deliver_text(state.text, gen)
+
+
+def finalize_whisper(audio, gen):
+    if gen != generation:
+        return
+    try:
+        popup.text_update("Transcribing…", "Local Whisper")
+    except Exception:
+        pass
+    try:
+        text = whisper_stt.transcribe(audio)
+    except Exception as exc:
+        log(f"whisper error: {exc!r}")
+        if gen == generation:
+            popup.agent_finish(f"Local speech model failed:\n{exc}",
+                               "STT error", 8.0, 5)
+        return
+    deliver_text(text, gen)
 
 
 class AgentUI:
@@ -459,7 +491,7 @@ def start_recording():
         audio_buffer.clear()
         total_samples = 0
     try:
-        session = engine.new_session()
+        session = None if whisper_active() else engine.new_session()
         stop_worker = threading.Event()
         stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1,
                                 dtype="float32", callback=audio_callback)
@@ -474,10 +506,14 @@ def start_recording():
         return
     capturing = True
     popup.show()
-    worker_thread = threading.Thread(target=worker, args=(gen, session),
-                                     daemon=True)
-    worker_thread.start()
-    log("Listening ...")
+    if session is None:
+        worker_thread = None
+        log("Listening ... (local Whisper)")
+    else:
+        worker_thread = threading.Thread(target=worker, args=(gen, session),
+                                         daemon=True)
+        worker_thread.start()
+        log("Listening ...")
 
 
 def stop_recording():
@@ -491,13 +527,19 @@ def stop_recording():
     stream.stop()
     stream.close()
     audio = take_audio()
-    worker_thread.join(timeout=5)
+    if worker_thread is not None:
+        worker_thread.join(timeout=5)
     if total_samples < int(0.12 * SAMPLE_RATE):
-        engine.lib.tinyasr_session_free(session)
+        if session is not None:
+            engine.lib.tinyasr_session_free(session)
         popup.hide()
         return
-    threading.Thread(target=finalize, args=(audio, gen, session),
-                     daemon=True).start()
+    if session is None:
+        threading.Thread(target=finalize_whisper, args=(audio, gen),
+                         daemon=True).start()
+    else:
+        threading.Thread(target=finalize, args=(audio, gen, session),
+                         daemon=True).start()
 
 
 def on_toggle():
@@ -509,6 +551,7 @@ def on_toggle():
 
 
 def on_stop_click():
+    global generation
     if speaker is not None:
         speaker.stop()
     if agent_busy:
@@ -516,6 +559,7 @@ def on_stop_click():
     elif capturing:
         stop_recording()
     else:
+        generation += 1  # cancel a pending transcription
         popup.hide()
 
 
@@ -654,27 +698,45 @@ def run_selftest():
 
 
 def check_brain():
-    print(f"provider : {cfg['brain'].get('provider')}")
-    print(f"model    : {cfg['brain'].get('model')}")
-    print(f"base_url : {cfg['brain'].get('base_url')}")
+    brain_cfg = cfg["brain"]
+    print(f"provider : {brain_cfg.get('provider')}")
+    print(f"deep     : {brain_cfg.get('model')}")
+    print(f"fast     : {brain_cfg.get('fast_model') or '(same as deep)'}")
+    print(f"router   : {brain_cfg.get('router_model') or '(local heuristic)'}")
+    print(f"base_url : {brain_cfg.get('base_url')}")
     print(f"api key  : {masked_key(cfg)}")
     print(f"cloud    : {is_cloud(cfg)}")
     if not brain_ready(cfg):
         print("Brain is not configured. Set brain.provider/base_url/model in "
               "config.json and an API key, or use Ollama.")
         return 1
+    client = Brain(cfg, log=log)
+    code = 0
     try:
-        answer = Brain(cfg, log=log).ping()
-        print("Brain OK:", answer)
-        return 0
+        print("Deep OK  :", client.ping(model=client.deep_model))
     except BrainError as exc:
-        print("Brain FAIL:", exc)
-        return 1
+        print("Deep FAIL:", exc)
+        code = 1
+    if client.fast_model and client.fast_model != client.deep_model:
+        try:
+            print("Fast OK  :", client.ping(model=client.fast_model))
+        except BrainError as exc:
+            print("Fast FAIL:", exc)
+            code = 1
+    if client.router_model and client.router_mode != "off":
+        routed = client.route_complexity(
+            "Seda, compare these files and write a report")
+        if routed:
+            print(f"Router OK: {routed[0]} (confidence {routed[1]:.2f})")
+        else:
+            print("Router UNSURE: no calibrated answer, using local heuristic.")
+    return code
 
 
 # ---------------------------------------------------------------------------
 def main():
     global cfg, engine, popup, speaker, agent, KEY_PARTS, _INSTANCE_MUTEX
+    global stt_backend, whisper_stt
 
     parser = argparse.ArgumentParser(description="Seda Agent")
     parser.add_argument("--demo", nargs="?", const="agent",
@@ -686,6 +748,8 @@ def main():
                         help="disable text-to-speech")
     parser.add_argument("--check-brain", action="store_true",
                         help="test the configured model and exit")
+    parser.add_argument("--download-stt", action="store_true",
+                        help="download the local Whisper model and exit")
     parser.add_argument("--selftest", action="store_true",
                         help="test tools and TTS, then exit")
     parser.add_argument("--ask", metavar="TEXT",
@@ -701,6 +765,17 @@ def main():
         cfg["mutex"] = args.mutex
     KEY_PARTS = tuple(p.strip().lower()
                       for p in (cfg.get("hotkey") or "`").split("+"))
+
+    if args.download_stt:
+        download_cfg = copy.deepcopy(cfg)
+        download_cfg["stt"]["local_files_only"] = False
+        try:
+            stt = WhisperSTT(download_cfg, log=log)
+        except Exception as exc:
+            print(f"Whisper setup failed: {exc}")
+            return 1
+        print(f"Whisper {stt.name} is ready in {stt.root}")
+        return 0
 
     if args.check_brain:
         return check_brain()
@@ -765,6 +840,20 @@ def main():
         f"voice={speaker.voice or '(default)'}")
     log(f"wake words: {', '.join(cfg.get('wake_words', []))}")
     log(f"hotkey: {'+'.join(KEY_PARTS)}")
+
+    stt_backend = (cfg.get("stt", {}).get("backend") or "tinyasr").lower()
+    if stt_backend not in ("tinyasr", "whisper"):
+        log(f"stt: unknown backend {stt_backend!r}; using tinyasr")
+        stt_backend = "tinyasr"
+    if stt_backend == "whisper":
+        try:
+            whisper_stt = WhisperSTT(cfg, log=log)
+        except Exception as exc:
+            whisper_stt = None
+            stt_backend = "tinyasr"
+            log(f"stt: {exc}; using bundled tinyasr")
+    log(f"stt: {stt_backend}"
+        + (f" ({whisper_stt.name})" if whisper_stt is not None else ""))
 
     engine = Engine()
     log("Engine ready (en-fa).")

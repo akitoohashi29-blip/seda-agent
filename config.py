@@ -24,12 +24,20 @@ DEFAULTS = {
     "brain": {
         "provider": "none",  # none | openai | ollama
         "base_url": "https://api.openai.com/v1",
-        "model": "gpt-4o-mini",
+        "model": "gpt-4.1-mini",       # deep tier
+        "fast_model": "gpt-4o-mini",   # cheap, quick tier
         "api_key": "",
         "api_key_env": "SEDA_API_KEY",
         "temperature": 0.2,
         "max_steps": 5,
+        "fast_max_steps": 3,
         "timeout": 60,
+        "proxy": "",  # empty = system proxy, "direct" = no proxy, or a URL
+        "router_model": "",  # e.g. typesafe/jev-1.14
+        "router_mode": "auto",  # auto | always | off
+        "router_confidence": 0.6,
+        "router_timeout": 20,
+        "escalate_fast_errors": True,
     },
     "tts": {
         "enabled": True,
@@ -38,6 +46,18 @@ DEFAULTS = {
         "volume": 100,
         "max_chars": 700,
         "speak_answers": True,
+    },
+    "stt": {
+        "backend": "tinyasr",  # tinyasr | whisper
+        "whisper_model": "small",
+        "download_root": "models/whisper",
+        "device": "cpu",
+        "compute_type": "int8",
+        "cpu_threads": 0,
+        "language": "",  # empty = auto-detect English/Persian
+        "beam_size": 5,
+        "vad_filter": True,
+        "local_files_only": False,
     },
     "agent": {
         "allow_shell": True,
@@ -98,6 +118,8 @@ def load(path=None):
         ("SEDA_BRAIN_PROVIDER", "provider"),
         ("SEDA_BRAIN_BASE_URL", "base_url"),
         ("SEDA_BRAIN_MODEL", "model"),
+        ("SEDA_BRAIN_FAST_MODEL", "fast_model"),
+        ("SEDA_BRAIN_ROUTER_MODEL", "router_model"),
     ):
         value = os.environ.get(env_name)
         if value:

@@ -1,0 +1,4 @@
+# Optional local Whisper speech-to-text backend.
+# Install after requirements.txt, then run:
+#   python seda.py --download-stt
+faster-whisper>=1.1,<2

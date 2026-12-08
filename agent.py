@@ -8,6 +8,7 @@ configured brain (OpenAI-compatible or Ollama), which can call the same tools.
 from __future__ import annotations
 
 import json
+import re
 import threading
 from datetime import datetime
 
@@ -38,6 +39,20 @@ STATUS = {
 }
 
 SILENT_RESULTS = {"read_file", "list_dir", "run_shell", "clipboard"}
+
+PERSIAN_RE = re.compile(r"[\u0600-\u06FF]")
+SIMPLE_WORDS = 10
+DEEP_WORDS = 26
+COMPLEX_MARKERS = (
+    " and then ", " after that ", " step by step", " compare ", " analyze ",
+    " analyse ", " summar", " report", " plan ", " research", " write a ",
+    " create a ", " draft ", " debug", " fix ", " translate", " explain ",
+    " why ", " how does ", " each ", " all files", " multiple", " detail",
+    " review", " organize", " schedule", " email", " send ", " prepare ",
+    "مقایسه", "تحلیل", "خلاصه", "گزارش", "برنامه", "بنویس", "سپس",
+    "بعد از", "همه", "چند", "توضیح", "ترجمه", "درست", "بررسی",
+    "مرور", "ایمیل", "ارسال", "طراحی", "تحقیق",
+)
 
 
 class Agent:
@@ -116,6 +131,47 @@ class Agent:
                 self.say(result)
 
     # -- brain ------------------------------------------------------------
+    def _heuristic_tier(self, command):
+        """Cheap local guess: ``complex``, ``simple`` or ``None`` (unsure)."""
+        words = len(command.split())
+        lowered = f" {command.lower()} "
+        if any(marker in lowered for marker in COMPLEX_MARKERS):
+            return "complex"
+        if words > DEEP_WORDS:
+            return "complex"
+        if words <= SIMPLE_WORDS:
+            return "simple"
+        return None
+
+    def _pick_model(self, command):
+        """Choose the fast or deep chat model.
+
+        The local heuristic is free. Jev is consulted only when the heuristic
+        is unsure (``router_mode: auto``) or for every English request
+        (``always``). Persian skips the router: its Persian calibration was
+        unreliable in testing, and the extra round trip is not worth it.
+        """
+        brain_cfg = self.cfg.get("brain", {})
+        fast = self.brain.fast_model
+        deep = self.brain.deep_model
+        if not fast or fast == deep:
+            return deep, "deep"
+
+        heuristic = self._heuristic_tier(command)
+        mode = "off" if PERSIAN_RE.search(command) else self.brain.router_mode
+        choice = None
+        if mode == "always" or (mode == "auto" and heuristic is None):
+            routed = self.brain.route_complexity(command)
+            if routed:
+                candidate, confidence = routed
+                if confidence >= float(brain_cfg.get("router_confidence", 0.6)):
+                    choice = candidate
+        if choice is None:
+            choice = heuristic or "simple"
+        if choice == "complex":
+            return deep, "deep"
+        return fast, "fast"
+
     def _run_brain(self, command, cancel, ui, ctx):
         messages = [{
             "role": "system",
@@ -127,16 +183,35 @@ class Agent:
         messages.append({"role": "user", "content": command})
         ui.update("", "Thinking…")
 
-        max_steps = int(self.cfg.get("brain", {}).get("max_steps", 5))
-        for _ in range(max_steps):
+        brain_cfg = self.cfg.get("brain", {})
+        model, tier = self._pick_model(command)
+        deep_steps = int(brain_cfg.get("max_steps", 5))
+        if tier == "fast":
+            max_steps = min(int(brain_cfg.get("fast_max_steps", 3)),
+                            deep_steps)
+        else:
+            max_steps = deep_steps
+        self.log(f"brain: {tier} tier, model={model}")
+
+        steps = 0
+        used_tools = False
+        while steps < max_steps:
+            steps += 1
             if cancel.is_set():
                 return
             try:
-                message = self.brain.chat(messages, tools=skills.tool_specs())
+                message = self.brain.chat(
+                    messages, tools=skills.tool_specs(), model=model)
             except BrainError as exc:
                 self.log(f"brain: {exc}")
                 if cancel.is_set():
                     return
+                if (tier == "fast" and steps == 1 and not used_tools
+                        and brain_cfg.get("escalate_fast_errors", True)):
+                    tier, model = "deep", self.brain.deep_model
+                    max_steps = max(max_steps, deep_steps)
+                    self.log(f"brain: retrying with {model}")
+                    continue
                 hint = ""
                 if "401" in str(exc) or "403" in str(exc):
                     hint = " Check the API key in config.json."
@@ -145,6 +220,7 @@ class Agent:
 
             calls = message.get("tool_calls") or []
             if calls:
+                used_tools = True
                 clean = {
                     "role": "assistant",
                     "content": message.get("content") or None,
@@ -190,6 +266,12 @@ class Agent:
                 answer = " ".join(str(part.get("text", part))
                                   for part in answer)
             answer = str(answer).strip()
+            if not answer and not used_tools and tier == "fast" \
+                    and brain_cfg.get("escalate_fast_errors", True):
+                tier, model = "deep", self.brain.deep_model
+                max_steps = max(max_steps, deep_steps)
+                self.log(f"brain: empty answer, retrying with {model}")
+                continue
             if not answer:
                 answer = "Done."
             if cancel.is_set():

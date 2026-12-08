@@ -14,6 +14,9 @@ position.txt
 *.err
 *.bak
 
+# Downloaded local models
+models/whisper/
+
 # Local design/test output
 preview_*.png
 small_*.png
