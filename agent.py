@@ -180,6 +180,9 @@ class Agent:
             self.learning.forget(task["id"])
             return False
 
+        if kind == "read":
+            return self._run_read_task(task, command, cancel, ui, ctx)
+
         results = []
         error = None
         declined = False
@@ -207,25 +210,7 @@ class Agent:
             return True
         if error is not None:
             self.learning.forget(task["id"])
-            if kind == "read":
-                self.log("task memory: read plan failed; asking the brain")
-                return False
             ui.answer(error[len("ERROR:"):].strip(), "Failed")
-            return True
-
-        if kind == "read":
-            if all(self._is_direct_step(step) for step in steps):
-                answer = results[-1][1]
-                silent = results[-1][0] in SILENT_RESULTS
-                self._finish(command, answer, "Done", ui, silent=silent)
-                return True
-            source_hash = self._hash_results(results)
-            if task.get("answer") and task.get("source_hash") == source_hash:
-                self._finish(command, task["answer"], "Done", ui)
-                return True
-            answer = self._synthesize(command, results, task.get("tier"))
-            self.learning.refresh_answer(task["id"], answer, source_hash)
-            self._finish(command, answer, "Done", ui)
             return True
 
         answer = str(task.get("answer") or "").strip()
@@ -236,6 +221,89 @@ class Agent:
             answer = results[-1][1]
         silent = bool(results) and results[-1][0] in SILENT_RESULTS
         self._finish(command, answer or "Done.", "Done", ui, silent=silent)
+        return True
+
+    def _run_read_task(self, task, command, cancel, ui, ctx):
+        """Replay observations, then synthesize or reuse the saved answer.
+
+        Destructive steps from a learned mixed plan (for example writing a
+        report) are deferred. They run only when the observed data is
+        unchanged; otherwise the full LLM loop redoes the task.
+        """
+        steps = task.get("steps") or []
+        deferred = [step for step in steps if self._is_destructive_step(step)]
+        results = []
+        read_results = []
+        error = None
+        declined = False
+        for step in steps:
+            if cancel.is_set():
+                return True
+            if step in deferred:
+                continue
+            name = str(step.get("name") or "")
+            args = step.get("args") or {}
+            ui.update("", STATUS.get(name, "Working…"))
+            try:
+                result = skills.execute(name, args, ctx)
+            except Exception as exc:
+                result = f"ERROR: {exc}"
+            results.append((name, result))
+            if self._is_read_step(step):
+                read_results.append((name, result))
+            if result.startswith("The user declined"):
+                declined = True
+                error = result
+                break
+            if result.startswith("ERROR:"):
+                error = result
+                break
+        if declined:
+            ui.answer(error, "Cancelled")
+            return True
+        if error is not None:
+            self.learning.forget(task["id"])
+            self.log("task memory: read plan failed; asking the brain")
+            return False
+
+        source_hash = self._hash_results(read_results)
+        if task.get("answer") and task.get("source_hash") == source_hash:
+            if deferred and not self._run_deferred(
+                    deferred, cancel, ui, ctx):
+                return True
+            self._finish(command, task["answer"], "Done", ui)
+            return True
+        if deferred:
+            self.log("task memory: observed data changed; asking the brain")
+            return False
+        if all(self._is_direct_step(step) for step in steps):
+            answer = results[-1][1]
+            silent = results[-1][0] in SILENT_RESULTS
+            self._finish(command, answer, "Done", ui, silent=silent)
+            return True
+        answer = self._synthesize(command, results, task.get("tier"))
+        self.learning.refresh_answer(task["id"], answer, source_hash)
+        self._finish(command, answer, "Done", ui)
+        return True
+
+    def _run_deferred(self, steps, cancel, ui, ctx):
+        """Replay the write/action tail of an unchanged read task."""
+        for step in steps:
+            if cancel.is_set():
+                return False
+            name = str(step.get("name") or "")
+            args = step.get("args") or {}
+            ui.update("", STATUS.get(name, "Working…"))
+            try:
+                result = skills.execute(name, args, ctx)
+            except Exception as exc:
+                result = f"ERROR: {exc}"
+            if result.startswith("The user declined"):
+                ui.answer(result, "Cancelled")
+                return False
+            if result.startswith("ERROR:"):
+                ui.answer(result[len("ERROR:"):].strip(), "Failed")
+                return False
         return True
 
     def _synthesize(self, command, results, tier):
@@ -316,7 +384,7 @@ class Agent:
         declined = False
         escalated = False
         plan = []
-        tool_results = []
+        read_results = []
         while True:
             while steps < max_steps:
                 steps += 1
@@ -391,8 +459,10 @@ class Agent:
                         if result.startswith("The user declined"):
                             declined = True
                         elif not result.startswith("ERROR:"):
-                            plan.append({"name": name, "args": args})
-                            tool_results.append((name, result))
+                            step = {"name": name, "args": args}
+                            plan.append(step)
+                            if self._is_read_step(step):
+                                read_results.append((name, result))
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call["id"],
@@ -420,7 +490,7 @@ class Agent:
                                     decision)
                     elif plan:
                         kind = self._classify(plan)
-                        source_hash = self._hash_results(tool_results) \
+                        source_hash = self._hash_results(read_results) \
                             if kind == "read" else ""
                         self._learn(command, kind, plan, answer, tier,
                                     decision, source_hash=source_hash)
@@ -502,10 +572,6 @@ class Agent:
         if kind == "answer" and answer.strip().lower().rstrip(".!") in (
                 "done", "ok", "okay"):
             self.log("task memory: skipped an empty acknowledgement")
-            return
-        if kind == "read" and any(self._is_destructive_step(step)
-                                  for step in plan):
-            self.log("task memory: skipped a mixed read/write plan")
             return
         preferred = None
         if decision and str(decision.get("task") or "new") != "new":

@@ -223,10 +223,12 @@ The three replay modes:
   synthesis call instead of a full planning loop. If the fetched data is
   unchanged, the previous answer is reused with no model call.
 
-Time-sensitive answers, context-dependent commands (“open it”), and mixed
-read/write plans are not cached. `task_memory.json` is local and git-ignored
-because it can contain spoken commands, answers, and tool arguments. Delete it
-to forget everything, or set `learning.enabled: false` to disable learning.
+Time-sensitive answers and context-dependent commands (“open it”) are not
+cached. A mixed read/write task can be replayed only when the observed data is
+unchanged; otherwise the full LLM loop redoes it and updates the saved task.
+`task_memory.json` is local and git-ignored because it can contain spoken
+commands, answers, and tool arguments. Delete it to forget everything, or set
+`learning.enabled: false` to disable learning.
 
 ### Ollama (fully local)
 
