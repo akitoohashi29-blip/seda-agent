@@ -96,13 +96,19 @@ def match_command(text, fallback_query=""):
     return "digikala_pictures", {"query": query}
 
 
+def _safe_link(url):
+    url = str(url or "").strip()
+    return url if re.match(r"^https?://", url, re.I) else ""
+
+
 def _official_url(url):
     """Ask Digikala's image CDN for a larger official rendition."""
     url = str(url or "").strip()
-    if not url:
-        return ""
     if url.startswith("//"):
         url = "https:" + url
+    url = _safe_link(url)
+    if not url:
+        return ""
     if "x-oss-process=" in url:
         url = re.sub(r"([hw])_\d+", r"\1_1200", url)
     return url
@@ -113,7 +119,7 @@ def _page(query, rows, images):
     for index, ((_line, fields), image) in enumerate(zip(rows, images), 1):
         title = html.escape(str(fields.get("title") or "محصول دیجی‌کالا"))
         price = html.escape(str(fields.get("price") or "ناموجود"))
-        link = html.escape(str(fields.get("url") or ""), quote=True)
+        link = _safe_link(fields.get("url"))
         if image:
             picture = (
                 f'<img src="{html.escape(image, quote=True)}" '
@@ -121,6 +127,11 @@ def _page(query, rows, images):
             )
         else:
             picture = '<div class="noimg">بدون تصویر</div>'
+        visit = ""
+        if link:
+            visit = (f'<a href="{html.escape(link, quote=True)}" '
+                     f'target="_blank" rel="noopener">'
+                     f'مشاهده در دیجی‌کالا</a>')
         cards.append(f"""
         <article class="card">
           <div class="rank">{index}</div>
@@ -129,7 +140,7 @@ def _page(query, rows, images):
             <h2 dir="auto">{title}</h2>
             <p class="price">{price}</p>
             <p class="badge">تصویر رسمی دیجی‌کالا</p>
-            <a href="{link}" target="_blank" rel="noopener">مشاهده در دیجی‌کالا</a>
+            {visit}
           </div>
         </article>""")
     safe_query = html.escape(query)

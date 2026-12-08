@@ -59,6 +59,8 @@ class PictureCommandTests(unittest.TestCase):
         self.assertIn("h_1200", fixed)
         self.assertIn("w_1200", fixed)
         self.assertEqual(pictures._official_url(""), "")
+        self.assertEqual(pictures._official_url("javascript:alert(1)"), "")
+        self.assertEqual(pictures._official_url("data:image/png;base64,xx"), "")
 
     def test_gallery_uses_official_urls_and_escapes_text(self):
         rows = [
@@ -72,7 +74,7 @@ class PictureCommandTests(unittest.TestCase):
             ("Second — ناموجود", {
                 "title": "Second",
                 "price": "ناموجود",
-                "url": "https://www.digikala.com/product/2",
+                "url": "javascript:alert(1)",
                 "image": "",
             }),
         ]
@@ -92,6 +94,7 @@ class PictureCommandTests(unittest.TestCase):
         self.assertIn("s22 &lt;ultra&gt;", page)
         self.assertIn("https://www.digikala.com/product/1", page)
         self.assertIn("بدون تصویر", page)
+        self.assertNotIn("javascript:", page)
 
 
 if __name__ == "__main__":
