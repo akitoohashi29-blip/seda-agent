@@ -1,21 +1,30 @@
 #!/usr/bin/env python3
-"""The decision layer: route a spoken command, run tools, answer.
+"""Jev-first task runner: Jev recognizes learned tasks, the LLM handles new ones.
 
-Local intents run instantly with no model. Everything else goes to the
-configured brain (OpenAI-compatible or Ollama), which can call the same tools.
+Seda itself does not parse commands or choose a tier. Every free-form command
+goes to Jev with the small catalog of tasks learned so far:
+
+* Jev recognizes a learned task -> Seda replays its saved tool plan locally.
+* Jev says ``new`` -> the chat model runs, and its successful plan is saved
+  with the command's key details so Jev can recognize paraphrases next time.
+
+Only the no-brain fallback still uses the old offline intent parser.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
 from datetime import datetime
+from pathlib import Path
 
 import skills
 from config import brain_ready, is_cloud
 from intent import parse_local, strip_wake
 from llm import Brain, BrainError
+from task_memory import TaskMemory, signature
 
 SYSTEM_PROMPT = """You are Seda, a concise voice assistant running locally on Windows.
 The user speaks English or Persian; reply in the language they used.
@@ -39,20 +48,25 @@ STATUS = {
 }
 
 SILENT_RESULTS = {"read_file", "list_dir", "run_shell", "clipboard"}
-
-PERSIAN_RE = re.compile(r"[\u0600-\u06FF]")
-SIMPLE_WORDS = 10
-DEEP_WORDS = 26
-COMPLEX_MARKERS = (
-    " and then ", " after that ", " step by step", " compare ", " analyze ",
-    " analyse ", " summar", " report", " plan ", " research", " write a ",
-    " create a ", " draft ", " debug", " fix ", " translate", " explain ",
-    " why ", " how does ", " each ", " all files", " multiple", " detail",
-    " review", " organize", " schedule", " email", " send ", " prepare ",
-    "مقایسه", "تحلیل", "خلاصه", "گزارش", "برنامه", "بنویس", "سپس",
-    "بعد از", "همه", "چند", "توضیح", "ترجمه", "درست", "بررسی",
-    "مرور", "ایمیل", "ارسال", "طراحی", "تحقیق",
+READ_TOOLS = {"read_file", "list_dir"}
+VOLATILE_MARKERS = (
+    "what time", "current time", "the time", "what date", "today's date",
+    "what day", "tomorrow", "yesterday", "latest news", "the news",
+    "weather", "stock price", "current price", "battery", "free ram",
+    "how much ram", "memory usage", "cpu usage", "disk space", "free space",
+    "system status", "currently running", "installed apps",
+    "ساعت", "تاریخ", "امروز", "فردا", "دیروز", "اخبار", "هوا", "دما",
+    "قیمت", "باتری", "رم", "حافظه", "فضا",
 )
+REFUSAL_RE = re.compile(
+    r"^(i('m| am) (sorry|unable|not able)|i can't|i cannot|i couldn't|"
+    r"sorry[,.]|unable to|نمی‌?توانم|متاسفم|متأسفم)", re.I)
+CONTEXT_RE = re.compile(
+    r"\b(it|its|this|that|these|those|them|they|him|her|hers|"
+    r"آن|این|آنها|او|ایشان|همین|همان)\b", re.I)
+FOLLOWUP_RE = re.compile(
+    r"^(and|also|what about|how about|same|another|what else|then|"
+    r"و|همچنین|درباره|در مورد)\b", re.I)
 
 
 class Agent:
@@ -64,6 +78,20 @@ class Agent:
         self.brain = Brain(config, log=self.log)
         self.history = []
         self.cloud = is_cloud(config)
+        learn_cfg = config.get("learning", {})
+        self.match_confidence = float(learn_cfg.get("match_confidence", 0.6))
+        self.catalog_size = int(learn_cfg.get("catalog_size", 30))
+        self.answer_ttl = int(float(
+            learn_cfg.get("answer_ttl_hours", 168)) * 3600)
+        self.learning = None
+        if learn_cfg.get("enabled", True):
+            raw = str(learn_cfg.get("path") or "task_memory.json")
+            path = Path(raw)
+            if not path.is_absolute():
+                path = Path(__file__).resolve().parent / path
+            self.learning = TaskMemory(
+                path, log=self.log,
+                max_tasks=int(learn_cfg.get("max_tasks", 50)))
 
     def _context(self, ui):
         return skills.Context(
@@ -76,7 +104,7 @@ class Agent:
             cloud=self.cloud,
         )
 
-    # -- routing ----------------------------------------------------------
+    # -- entry point ------------------------------------------------------
     def is_command(self, text):
         matched, _ = strip_wake(text, self.cfg.get("wake_words", []))
         return matched
@@ -91,20 +119,140 @@ class Agent:
             return True
 
         ctx = self._context(ui)
+        if brain_ready(self.cfg):
+            ui.update("", "Checking…")
+            decision = self._decide(command)
+            if self._try_learned(command, decision, cancel, ui, ctx):
+                return True
+            self._run_brain(command, cancel, ui, ctx, decision)
+            return True
+
         intent = parse_local(
             command,
             allow_shell=self.cfg.get("agent", {}).get("allow_shell", True))
         if intent is not None:
             self._run_local(intent, command, cancel, ui, ctx)
-            return True
-
-        if brain_ready(self.cfg):
-            self._run_brain(command, cancel, ui, ctx)
         else:
             self._no_brain(command, ui)
         return True
 
-    # -- local tools ------------------------------------------------------
+    # -- Jev --------------------------------------------------------------
+    def _decide(self, command):
+        if not self.brain.router_enabled:
+            return None
+        catalog = []
+        if self.learning is not None:
+            try:
+                catalog = self.learning.catalog(limit=self.catalog_size)
+            except Exception as exc:
+                self.log(f"task memory: cannot build catalog: {exc}")
+        return self.brain.decide(command, catalog)
+
+    def _try_learned(self, command, decision, cancel, ui, ctx):
+        if not decision or self.learning is None:
+            return False
+        task_id = str(decision.get("task") or "new")
+        confidence = float(decision.get("confidence") or 0.0)
+        if task_id == "new" or confidence < self.match_confidence:
+            return False
+        task = self.learning.get(task_id)
+        if task is None:
+            return False
+        self.log(f"task memory: Jev matched {task_id} "
+                 f"({task.get('kind')}) at {confidence:.2f}")
+        if not self._run_task(task, command, cancel, ui, ctx):
+            return False
+        self.learning.record_hit(task_id, command)
+        return True
+
+    # -- learned task replay ---------------------------------------------
+    def _run_task(self, task, command, cancel, ui, ctx):
+        kind = task.get("kind")
+        steps = task.get("steps") or []
+        if kind == "answer":
+            answer = str(task.get("answer") or "").strip()
+            if not answer:
+                self.learning.forget(task["id"])
+                return False
+            self._finish(command, answer, "Done", ui)
+            return True
+        if not steps:
+            self.learning.forget(task["id"])
+            return False
+
+        results = []
+        error = None
+        declined = False
+        for step in steps:
+            if cancel.is_set():
+                return True
+            name = str(step.get("name") or "")
+            args = step.get("args") or {}
+            ui.update("", STATUS.get(name, "Working…"))
+            try:
+                result = skills.execute(name, args, ctx)
+            except Exception as exc:
+                result = f"ERROR: {exc}"
+            results.append((name, result))
+            if result.startswith("The user declined"):
+                declined = True
+                error = result
+                break
+            if result.startswith("ERROR:"):
+                error = result
+                break
+
+        if declined:
+            ui.answer(error, "Cancelled")
+            return True
+        if error is not None:
+            self.learning.forget(task["id"])
+            if kind == "read":
+                self.log("task memory: read plan failed; asking the brain")
+                return False
+            ui.answer(error[len("ERROR:"):].strip(), "Failed")
+            return True
+
+        if kind == "read":
+            if all(self._is_direct_step(step) for step in steps):
+                answer = results[-1][1]
+                silent = results[-1][0] in SILENT_RESULTS
+                self._finish(command, answer, "Done", ui, silent=silent)
+                return True
+            source_hash = self._hash_results(results)
+            if task.get("answer") and task.get("source_hash") == source_hash:
+                self._finish(command, task["answer"], "Done", ui)
+                return True
+            answer = self._synthesize(command, results, task.get("tier"))
+            self.learning.refresh_answer(task["id"], answer, source_hash)
+            self._finish(command, answer, "Done", ui)
+            return True
+
+        answer = str(task.get("answer") or "").strip()
+        if len(results) == 1 and results[0][1] \
+                and not results[0][1].startswith("ERROR:"):
+            answer = results[0][1]
+        elif not answer and results:
+            answer = results[-1][1]
+        silent = bool(results) and results[-1][0] in SILENT_RESULTS
+        self._finish(command, answer or "Done.", "Done", ui, silent=silent)
+        return True
+
+    def _synthesize(self, command, results, tier):
+        try:
+            return self.brain.summarize(command, results, tier=tier or "fast")
+        except BrainError as exc:
+            self.log(f"brain: summary failed: {exc}")
+            if results:
+                return results[-1][1]
+            return "Done."
+
+    def _hash_results(self, results):
+        payload = json.dumps(results, ensure_ascii=False, sort_keys=True,
+                             default=str)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    # -- local tools (no-brain fallback only) -----------------------------
     def _run_local(self, intent, command, cancel, ui, ctx):
         if cancel.is_set():
             return
@@ -130,66 +278,8 @@ class Agent:
             else:
                 self.say(result)
 
-    # -- brain ------------------------------------------------------------
-    def _heuristic_tier(self, command):
-        """Cheap local guess: ``complex``, ``simple`` or ``None`` (unsure)."""
-        words = len(command.split())
-        lowered = f" {command.lower()} "
-        if any(marker in lowered for marker in COMPLEX_MARKERS):
-            return "complex"
-        if words > DEEP_WORDS:
-            return "complex"
-        if words <= SIMPLE_WORDS:
-            return "simple"
-        return None
-
-    def _pick_model(self, command):
-        """Choose the fast or deep chat model.
-
-        Earlier corrections are checked first, then the local heuristic, then
-        Jev. Jev is consulted only when the heuristic is unsure
-        (``router_mode: auto``) or for every English request (``always``).
-        Persian skips the router: its Persian calibration was unreliable in
-        testing, and the extra round trip is not worth it.
-        """
-        brain_cfg = self.cfg.get("brain", {})
-        fast = self.brain.fast_model
-        deep = self.brain.deep_model
-        if not fast or fast == deep:
-            return deep, "deep"
-
-        remembered = self.brain.recall_route(command)
-        if remembered:
-            self.log(f"router memory: {remembered}")
-            if remembered == "complex":
-                return deep, "deep"
-            return fast, "fast"
-
-        heuristic = self._heuristic_tier(command)
-        mode = "off" if PERSIAN_RE.search(command) else self.brain.router_mode
-        suggestion = None if mode == "off" else self.brain.suggest_route(command)
-        choice = None
-        consulted = False
-        if mode == "always" or (mode == "auto"
-                                and (heuristic is None or suggestion)):
-            consulted = True
-            routed = self.brain.route_complexity(command)
-            if routed:
-                candidate, confidence = routed
-                if confidence >= float(brain_cfg.get("router_confidence", 0.6)):
-                    choice = candidate
-                    if suggestion and candidate != suggestion:
-                        self.log(f"router: Jev chose {candidate} over learned "
-                                 f"{suggestion}")
-        if choice is None:
-            choice = suggestion or heuristic or "simple"
-            if consulted:
-                self.brain.learn_route(command, choice, "router abstained")
-        if choice == "complex":
-            return deep, "deep"
-        return fast, "fast"
-
-    def _run_brain(self, command, cancel, ui, ctx):
+    # -- brain (new tasks) ------------------------------------------------
+    def _run_brain(self, command, cancel, ui, ctx, decision=None):
         messages = [{
             "role": "system",
             "content": SYSTEM_PROMPT.format(
@@ -201,7 +291,18 @@ class Agent:
         ui.update("", "Thinking…")
 
         brain_cfg = self.cfg.get("brain", {})
-        model, tier = self._pick_model(command)
+        fast = self.brain.fast_model
+        deep = self.brain.deep_model
+        tier = "deep"
+        model = deep
+        if fast and fast != deep:
+            complexity = (decision or {}).get("complexity")
+            confidence = float((decision or {}).get(
+                "complexity_confidence") or 0.0)
+            if complexity == "complex" and confidence >= 0.5:
+                tier, model = "deep", deep
+            else:
+                tier, model = "fast", fast
         deep_steps = int(brain_cfg.get("max_steps", 5))
         if tier == "fast":
             max_steps = min(int(brain_cfg.get("fast_max_steps", 3)),
@@ -212,103 +313,246 @@ class Agent:
 
         steps = 0
         used_tools = False
-        while steps < max_steps:
-            steps += 1
-            if cancel.is_set():
-                return
-            try:
-                message = self.brain.chat(
-                    messages, tools=skills.tool_specs(), model=model)
-            except BrainError as exc:
-                self.log(f"brain: {exc}")
+        declined = False
+        escalated = False
+        plan = []
+        tool_results = []
+        while True:
+            while steps < max_steps:
+                steps += 1
                 if cancel.is_set():
                     return
-                if (tier == "fast" and steps == 1 and not used_tools
-                        and brain_cfg.get("escalate_fast_errors", True)):
-                    self.brain.learn_route(command, "complex",
-                                           "fast tier failed")
-                    tier, model = "deep", self.brain.deep_model
-                    max_steps = max(max_steps, deep_steps)
-                    self.log(f"brain: retrying with {model}")
-                    continue
-                hint = ""
-                if "401" in str(exc) or "403" in str(exc):
-                    hint = " Check the API key in config.json."
-                ui.answer(str(exc) + hint, "Brain error")
-                return
-
-            calls = message.get("tool_calls") or []
-            if calls:
-                used_tools = True
-                clean = {
-                    "role": "assistant",
-                    "content": message.get("content") or None,
-                    "tool_calls": [],
-                }
-                for call in calls:
-                    fn = call.get("function") or {}
-                    args = fn.get("arguments", "{}")
-                    if isinstance(args, dict):
-                        args = json.dumps(args, ensure_ascii=False)
-                    clean["tool_calls"].append({
-                        "id": call.get("id") or f"call_{len(clean['tool_calls'])}",
-                        "type": "function",
-                        "function": {
-                            "name": fn.get("name") or "",
-                            "arguments": args or "{}",
-                        },
-                    })
-                messages.append(clean)
-                for call in clean["tool_calls"]:
+                try:
+                    message = self.brain.chat(
+                        messages, tools=skills.tool_specs(), model=model)
+                except BrainError as exc:
+                    self.log(f"brain: {exc}")
                     if cancel.is_set():
                         return
-                    name = call["function"]["name"]
-                    raw_args = call["function"]["arguments"]
-                    try:
-                        args = json.loads(raw_args) if raw_args else {}
-                    except json.JSONDecodeError:
-                        args = None
-                    ui.update("", STATUS.get(name, "Working…"))
-                    if args is None:
-                        result = "ERROR: the arguments were not valid JSON."
+                    if (tier == "fast" and steps == 1 and not used_tools
+                            and not escalated
+                            and brain_cfg.get("escalate_fast_errors", True)):
+                        tier, model = "deep", deep
+                        max_steps = max(max_steps, steps + deep_steps)
+                        escalated = True
+                        self.log(f"brain: retrying with {model}")
+                        continue
+                    hint = ""
+                    if "401" in str(exc) or "403" in str(exc):
+                        hint = " Check the API key in config.json."
+                    ui.answer(str(exc) + hint, "Brain error")
+                    return
+
+                calls = message.get("tool_calls") or []
+                if calls:
+                    used_tools = True
+                    clean = {
+                        "role": "assistant",
+                        "content": message.get("content") or None,
+                        "tool_calls": [],
+                    }
+                    for call in calls:
+                        fn = call.get("function") or {}
+                        args = fn.get("arguments", "{}")
+                        if isinstance(args, dict):
+                            args = json.dumps(args, ensure_ascii=False)
+                        clean["tool_calls"].append({
+                            "id": call.get("id")
+                            or f"call_{len(clean['tool_calls'])}",
+                            "type": "function",
+                            "function": {
+                                "name": fn.get("name") or "",
+                                "arguments": args or "{}",
+                            },
+                        })
+                    messages.append(clean)
+                    for call in clean["tool_calls"]:
+                        if cancel.is_set():
+                            return
+                        if declined:
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": call["id"],
+                                "content": ("Skipped because the user "
+                                            "declined another action."),
+                            })
+                            continue
+                        name = call["function"]["name"]
+                        raw_args = call["function"]["arguments"]
+                        try:
+                            args = json.loads(raw_args) if raw_args else {}
+                        except json.JSONDecodeError:
+                            args = None
+                        ui.update("", STATUS.get(name, "Working…"))
+                        if args is None:
+                            result = "ERROR: the arguments were not valid JSON."
+                        else:
+                            result = skills.execute(name, args, ctx)
+                        if result.startswith("The user declined"):
+                            declined = True
+                        elif not result.startswith("ERROR:"):
+                            plan.append({"name": name, "args": args})
+                            tool_results.append((name, result))
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": call["id"],
+                            "content": result,
+                        })
+                    continue
+
+                answer = self.brain.content_text(message)
+                if not answer and not used_tools and tier == "fast" \
+                        and not escalated \
+                        and brain_cfg.get("escalate_fast_errors", True):
+                    tier, model = "deep", deep
+                    max_steps = max(max_steps, steps + deep_steps)
+                    escalated = True
+                    self.log(f"brain: empty answer, retrying with {model}")
+                    continue
+                if not answer:
+                    answer = "Done."
+                if cancel.is_set():
+                    return
+                self._finish(command, answer, "Done", ui)
+                if not declined and answer:
+                    if not used_tools:
+                        self._learn(command, "answer", [], answer, tier,
+                                    decision)
+                    elif plan:
+                        kind = self._classify(plan)
+                        source_hash = self._hash_results(tool_results) \
+                            if kind == "read" else ""
+                        self._learn(command, kind, plan, answer, tier,
+                                    decision, source_hash=source_hash)
                     else:
-                        result = skills.execute(name, args, ctx)
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": call["id"],
-                        "content": result,
-                    })
-                continue
-
-            answer = message.get("content") or ""
-            if isinstance(answer, list):
-                answer = " ".join(str(part.get("text", part))
-                                  for part in answer)
-            answer = str(answer).strip()
-            if not answer and not used_tools and tier == "fast" \
-                    and brain_cfg.get("escalate_fast_errors", True):
-                self.brain.learn_route(command, "complex",
-                                       "fast tier returned nothing")
-                tier, model = "deep", self.brain.deep_model
-                max_steps = max(max_steps, deep_steps)
-                self.log(f"brain: empty answer, retrying with {model}")
-                continue
-            if not answer:
-                answer = "Done."
-            if cancel.is_set():
+                        self.log("task memory: skipped; no tool step succeeded")
                 return
-            self._remember(command, answer)
-            ui.answer(answer, "Done")
-            if self.cfg.get("tts", {}).get("speak_answers", True):
-                self.say(answer)
-            return
 
-        if tier == "fast":
-            self.brain.learn_route(command, "complex",
-                                   "fast tier hit step limit")
+            if (tier == "fast" and not escalated
+                    and brain_cfg.get("escalate_fast_errors", True)):
+                tier, model = "deep", deep
+                max_steps = max(max_steps, steps + deep_steps)
+                escalated = True
+                self.log(f"brain: step limit, retrying with {model}")
+                continue
+            break
+
         ui.answer("I stopped after several steps. Try a narrower request.",
                   "Stopped")
 
+    def _classify(self, plan):
+        for step in plan:
+            if self._is_read_step(step):
+                return "read"
+        return "action"
+
+    def _is_read_step(self, step):
+        name = str(step.get("name") or "")
+        args = step.get("args") or {}
+        if name in READ_TOOLS or name == "get_datetime":
+            return True
+        if name == "clipboard":
+            return str(args.get("action") or "") == "get"
+        if name == "run_shell":
+            try:
+                return skills._is_readonly(
+                    str(args.get("command") or ""), self.cfg)
+            except Exception:
+                return False
+        return False
+
+    def _is_direct_step(self, step):
+        """Tools whose fresh result is already a short spoken answer."""
+        name = str(step.get("name") or "")
+        args = step.get("args") or {}
+        if name == "get_datetime":
+            return True
+        return name == "clipboard" and str(args.get("action") or "") == "get"
+
+    def _is_destructive_step(self, step):
+        name = str(step.get("name") or "")
+        if name in ("write_file", "insert_text"):
+            return True
+        if name == "run_shell":
+            try:
+                return not skills._is_readonly(
+                    str((step.get("args") or {}).get("command") or ""),
+                    self.cfg)
+            except Exception:
+                return True
+        return False
+
+    # -- teaching ---------------------------------------------------------
+    def _learn(self, command, kind, plan, answer, tier, decision=None,
+               source_hash=""):
+        if self.learning is None:
+            return
+        contextual = bool(CONTEXT_RE.search(command)
+                          or FOLLOWUP_RE.search(command))
+        if contextual and not (self._is_volatile(command)
+                               and kind in ("action", "read")):
+            self.log("task memory: skipped a context-dependent command")
+            return
+        if kind == "answer" and self._is_volatile(command):
+            self.log("task memory: skipped a time-sensitive answer")
+            return
+        if REFUSAL_RE.search(answer.strip()):
+            self.log("task memory: skipped a refusal")
+            return
+        if kind == "answer" and answer.strip().lower().rstrip(".!") in (
+                "done", "ok", "okay"):
+            self.log("task memory: skipped an empty acknowledgement")
+            return
+        if kind == "read" and any(self._is_destructive_step(step)
+                                  for step in plan):
+            self.log("task memory: skipped a mixed read/write plan")
+            return
+        preferred = None
+        if decision and str(decision.get("task") or "new") != "new":
+            candidate = self.learning.get(decision["task"])
+            if candidate is not None:
+                old_names = [str(step.get("name") or "")
+                             for step in candidate.get("steps") or []]
+                new_names = [step["name"] for step in plan]
+                if kind == "answer" and candidate.get("kind") == "answer":
+                    preferred = candidate["id"]
+                elif (kind != "answer" and candidate.get("kind") == kind
+                      and old_names == new_names):
+                    preferred = candidate["id"]
+        details = list(signature(command))
+        for step in plan:
+            details.extend(self._step_details(step))
+        ttl = self.answer_ttl if kind == "answer" else 0
+        task_id = self.learning.create_task(
+            command, kind, steps=plan, answer=answer, tier=tier, ttl=ttl,
+            details=details, task_id=preferred, source_hash=source_hash)
+        if task_id:
+            self.log(f"task memory: taught Jev {task_id} ({kind})")
+
+    def _step_details(self, step):
+        args = step.get("args") or {}
+        details = []
+        for key, value in args.items():
+            if key in ("content",):
+                continue
+            if isinstance(value, str):
+                text = value.strip()
+                if not text:
+                    continue
+                if key in ("path", "file", "folder"):
+                    text = Path(text).name or text
+                details.extend(signature(text))
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                number = float(value)
+                details.append(str(int(number)) if number.is_integer()
+                               else str(number))
+        return details
+
+    def _is_volatile(self, command):
+        lowered = " " + command.lower() + " "
+        return any(marker in lowered for marker in VOLATILE_MARKERS)
+
+    # -- no brain ---------------------------------------------------------
     def _no_brain(self, command, ui):
         msg = ("I can open apps and sites, search the web, set timers, control "
                "media, use the clipboard, read and write files, and run "
@@ -318,6 +562,17 @@ class Agent:
             self.say("I need a brain for that. Local commands still work.")
 
     # -- helpers ----------------------------------------------------------
+    def _finish(self, command, answer, status, ui, silent=False):
+        answer = str(answer or "").strip() or "Done."
+        ui.answer(answer, status)
+        self._remember(command, answer)
+        if not self.cfg.get("tts", {}).get("speak_answers", True):
+            return
+        if silent or len(answer) > 200:
+            self.say("Done. The result is on the screen.")
+        else:
+            self.say(answer)
+
     def _remember(self, user_text, answer):
         turns = int(self.cfg.get("agent", {}).get("history_turns", 8))
         self.history.extend([

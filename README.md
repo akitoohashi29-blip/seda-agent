@@ -21,6 +21,8 @@ Hold the hotkey and speak normally to dictate. Start the sentence with **Seda**
 - **Optional brain** — any OpenAI-compatible chat API (OpenAI, OpenRouter,
   DeepSeek, Groq, LM Studio…) or a local Ollama server. The model can call the
   same local tools.
+- **Learns repeat tasks** — Jev recognizes paraphrases of successful tasks and
+  Seda replays the saved plan with no chat-model call.
 - **Local speech models** — the bundled tinyasr engine is offline and streams
   English + Persian text as you speak. An optional Whisper model is available
   for higher accuracy; it also runs entirely on the machine.
@@ -150,12 +152,19 @@ The app also reads `SEDA_BRAIN_PROVIDER`, `SEDA_BRAIN_BASE_URL`,
 Works with OpenRouter, DeepSeek, Groq, LM Studio, and other servers that
 implement `/chat/completions` with tool calling.
 
-### Two-model routing (optional)
+### Jev-first task routing
 
-Set `fast_model` to a cheap model for short, single-step requests and keep
-`model` for multi-step work. Local intents still never touch the API. A short
-local heuristic chooses the tier; an optional System One router such as
-[Jev](https://typesafe.ai) can decide the ambiguous English cases:
+Set `fast_model` to a cheap model for short requests and keep `model` for
+multi-step work. Seda does not parse commands or choose a tier itself: every
+free-form request goes first to [Jev](https://typesafe.ai), a System One
+decision model. Jev answers two questions in one call:
+
+1. Is this one of the tasks Seda has already learned, or is it `new`?
+2. Is it `simple` or `complex`?
+
+If Jev recognizes a learned task, Seda executes its saved plan directly. If Jev
+says `new`, the fast or deep chat model does the work. A recognized task is
+handled without a chat-model planning loop.
 
 ```json
 {
@@ -172,16 +181,15 @@ local heuristic chooses the tier; an optional System One router such as
 ```
 
 Jev is not a chat model: the app calls `POST /v1/systemone` for it, separately
-from `/chat/completions`. `router_mode: "auto"` consults it only when the
-heuristic is unsure, `"always"` routes every English request, and `"off"`
-disables it. Persian uses the local heuristic. If the fast model fails before
-calling a tool, the request is retried on the deep model. `fast_max_steps`
-caps tool rounds on the fast tier.
+from `/chat/completions`. `router_mode: "auto"` and `"always"` both use Jev
+first; `"off"` skips Jev and sends everything to the chat model. If Jev is
+unavailable or unsure, the fast model runs. If the fast model errors, returns
+nothing, or hits its step limit, the request is retried on the deep model.
+`fast_max_steps` caps tool rounds on the fast tier.
 
 ```json
 {
   "brain": {
-    "router_confidence": 0.6,
     "fast_max_steps": 3,
     "escalate_fast_errors": true,
     "proxy": "direct"
@@ -192,21 +200,33 @@ caps tool rounds on the fast tier.
 `proxy` is empty for the system proxy, `"direct"` to bypass one, or an explicit
 URL such as `"http://127.0.0.1:8080"`.
 
-### Router corrections
+### Learning repeat tasks
 
-Jev is stateless, so Seda keeps a small local memory of routing mistakes. When
-Jev abstains, its confidence is below `router_confidence`, or the fast tier
-fails before doing useful work, the route that actually worked is saved to
-`router_memory.json`. That file is git-ignored because it can contain spoken
-commands.
+After a successful new task, Seda stores a compact entry in `task_memory.json`:
 
-On later requests the saved corrections are sent to Jev as `learned_routes` in
-its `state`, with instructions to follow them for the same or a similar
-command. An exact repeat uses the stored route directly, so it is correct and
-costs no router call. A similar request consults Jev with the correction, and
-falls back to the closest learned route if Jev is unsure. Delete
-`router_memory.json` to forget everything. Set `router_learn: false` to
-disable both remembering and teaching.
+- the description, example phrasings, and key details Jev uses to recognize it;
+- `answer`, `action`, or `read`, plus the saved answer or tool plan;
+- the fast/deep tier that worked.
+
+On the next request Jev sees that catalog. It recognizes paraphrases and
+translations of the same task, while different apps, files, people, places,
+numbers, or queries stay `new`. For example, after learning “set a timer for
+5 minutes”, “start a five minute timer” reuses the saved timer action, but
+“set a timer for 10 minutes” goes to the LLM.
+
+The three replay modes:
+
+- **answer** — returns the saved answer with no model call (short TTL).
+- **action** — replays the saved tool calls locally with no model call. The
+  usual confirmations still apply.
+- **read** — replays the read tools for fresh data, then makes one short
+  synthesis call instead of a full planning loop. If the fetched data is
+  unchanged, the previous answer is reused with no model call.
+
+Time-sensitive answers, context-dependent commands (“open it”), and mixed
+read/write plans are not cached. `task_memory.json` is local and git-ignored
+because it can contain spoken commands, answers, and tool arguments. Delete it
+to forget everything, or set `learning.enabled: false` to disable learning.
 
 ### Ollama (fully local)
 
@@ -302,13 +322,15 @@ output, and a read-only allow-list for commands that do not need confirmation.
 | `brain.timeout` | `60` | Seconds per HTTP request |
 | `brain.proxy` | empty | Empty, `direct`, or a proxy URL |
 | `brain.router_model` | empty | e.g. `typesafe/jev-1.14` (System One endpoint) |
-| `brain.router_mode` | `auto` | `auto`, `always`, or `off` |
-| `brain.router_confidence` | `0.6` | Below this, use the local heuristic |
-| `brain.router_timeout` | `20` | Seconds per router request |
-| `brain.router_learn` | `true` | Remember corrected routes and teach them to Jev |
-| `brain.router_memory` | `router_memory.json` | Local, git-ignored correction file |
-| `brain.router_memory_examples` | `6` | Corrections sent with each router call |
+| `brain.router_mode` | `auto` | `auto`/`always` = Jev first, `off` = LLM only |
+| `brain.router_timeout` | `20` | Seconds per Jev request |
 | `brain.escalate_fast_errors` | `true` | Retry on the deep model before any tool runs |
+| `learning.enabled` | `true` | Learn successful tasks and teach them to Jev |
+| `learning.path` | `task_memory.json` | Local, git-ignored task catalog |
+| `learning.max_tasks` | `50` | Maximum stored tasks |
+| `learning.match_confidence` | `0.6` | Below this, Jev's match goes to the LLM |
+| `learning.catalog_size` | `30` | Tasks sent to Jev per request |
+| `learning.answer_ttl_hours` | `168` | Saved answer lifetime |
 | `tts.enabled` | `true` | Windows SAPI only |
 | `tts.voice` | auto | A voice name from Windows, e.g. `Microsoft Zira Desktop` |
 | `tts.rate` | `0` | SAPI rate, roughly -10…10 |

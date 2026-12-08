@@ -35,6 +35,7 @@ from config import brain_ready, is_cloud, load as load_config, masked_key
 from intent import strip_wake
 from llm import Brain, BrainError
 from stt import WhisperSTT
+from task_memory import TaskMemory
 from tts import Speaker
 from ui import GlassPopup
 
@@ -702,7 +703,7 @@ def check_brain():
     print(f"provider : {brain_cfg.get('provider')}")
     print(f"deep     : {brain_cfg.get('model')}")
     print(f"fast     : {brain_cfg.get('fast_model') or '(same as deep)'}")
-    print(f"router   : {brain_cfg.get('router_model') or '(local heuristic)'}")
+    print(f"router   : {brain_cfg.get('router_model') or '(LLM only)'}")
     print(f"base_url : {brain_cfg.get('base_url')}")
     print(f"api key  : {masked_key(cfg)}")
     print(f"cloud    : {is_cloud(cfg)}")
@@ -711,6 +712,15 @@ def check_brain():
               "config.json and an API key, or use Ollama.")
         return 1
     client = Brain(cfg, log=log)
+    learn_cfg = cfg.get("learning", {})
+    tasks = None
+    if learn_cfg.get("enabled", True):
+        raw = str(learn_cfg.get("path") or "task_memory.json")
+        path = Path(raw)
+        if not path.is_absolute():
+            path = BASE / path
+        tasks = TaskMemory(path, log=log,
+                           max_tasks=int(learn_cfg.get("max_tasks", 50)))
     code = 0
     try:
         print("Deep OK  :", client.ping(model=client.deep_model))
@@ -723,16 +733,20 @@ def check_brain():
         except BrainError as exc:
             print("Fast FAIL:", exc)
             code = 1
-    if client.router_model and client.router_mode != "off":
-        routed = client.route_complexity(
-            "Seda, compare these files and write a report")
-        if routed:
-            print(f"Router OK: {routed[0]} (confidence {routed[1]:.2f})")
+    if client.router_enabled:
+        catalog = tasks.catalog(
+            limit=int(learn_cfg.get("catalog_size", 30))) if tasks else []
+        decision = client.decide(
+            "compare these files and write a report", catalog)
+        if decision:
+            print(f"Router OK: task={decision['task']} "
+                  f"({decision['confidence']:.2f}) "
+                  f"complexity={decision['complexity']} "
+                  f"({decision['complexity_confidence']:.2f})")
         else:
-            print("Router UNSURE: no calibrated answer, using local heuristic.")
-    if client.memory is not None:
-        print(f"learned  : {client.memory.count()} route(s) in "
-              f"{client.memory.path.name}")
+            print("Router UNSURE: Jev did not answer; the fast model will run.")
+    if tasks is not None:
+        print(f"learned  : {tasks.count()} task(s) in {tasks.path.name}")
     return code
 
 
@@ -805,6 +819,8 @@ def main():
         popup = GlassPopup()
         globals()["agent"] = Agent(cfg, speaker=speaker, notify=notify_user,
                                    log=log)
+        if agent.learning is not None:
+            log(f"tasks: {agent.learning.count()} learned")
 
         def watch():
             deadline = time.monotonic() + 45
@@ -862,6 +878,8 @@ def main():
     log("Engine ready (en-fa).")
     popup = GlassPopup(on_toggle=on_toggle, on_stop=on_stop_click)
     agent = Agent(cfg, speaker=speaker, notify=notify_user, log=log)
+    if agent.learning is not None:
+        log(f"tasks: {agent.learning.count()} learned")
 
     if len(KEY_PARTS) == 1:
         def pressed(e):

@@ -34,13 +34,17 @@ DEFAULTS = {
         "timeout": 60,
         "proxy": "",  # empty = system proxy, "direct" = no proxy, or a URL
         "router_model": "",  # e.g. typesafe/jev-1.14
-        "router_mode": "auto",  # auto | always | off
-        "router_confidence": 0.6,
+        "router_mode": "auto",  # auto/always = Jev first, off = LLM only
         "router_timeout": 20,
-        "router_learn": True,
-        "router_memory": "router_memory.json",
-        "router_memory_examples": 6,
         "escalate_fast_errors": True,
+    },
+    "learning": {
+        "enabled": True,
+        "path": "task_memory.json",
+        "max_tasks": 50,
+        "match_confidence": 0.6,
+        "catalog_size": 30,
+        "answer_ttl_hours": 168,
     },
     "tts": {
         "enabled": True,

@@ -17,7 +17,8 @@ position.txt
 # Downloaded local models
 models/whisper/
 
-# Learned router corrections (contains spoken commands)
+# Learned tasks (contain spoken commands, answers and tool arguments)
+task_memory.json
 router_memory.json
 
 # Local design/test output
