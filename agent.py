@@ -152,10 +152,12 @@ class Agent:
         matched, _ = strip_wake(text, self.cfg.get("wake_words", []))
         return matched
 
-    def handle(self, text, cancel, ui):
+    def handle(self, text, cancel, ui, force=False):
         matched, command = strip_wake(text, self.cfg.get("wake_words", []))
         if not matched:
-            return False
+            if not force:
+                return False
+            command = str(text or "")
         command = command.strip(" ,،:;-")
         if not command:
             ui.answer("Yes? Say a command after my name.", "Ready")

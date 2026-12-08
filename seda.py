@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Siri Agent — on-device dictation plus a voice-driven assistant.
 
-Hold the hotkey and speak. Utterances that start with the wake word ("Siri")
-go to the agent; everything else is typed at the cursor exactly as before.
-The agent runs local tools instantly and can use an OpenAI-compatible brain
-(or Ollama) for free-form requests.
+Hold the agent hotkey (default `` ` ``) and speak to give a command; no wake
+word is required, although a leading "Siri" is still stripped if you say it.
+Hold the dictation hotkey (default Shift+`` ` ``) to type the transcript at the
+cursor instead. The agent runs local tools instantly and can use an
+OpenAI-compatible brain (or Ollama) for free-form requests.
 
 Usage:
     pythonw seda.py
@@ -57,7 +58,15 @@ THREADS = 4
 BEAM = 1
 
 cfg = load_config()
-KEY_PARTS = tuple(p.strip().lower() for p in (cfg.get("hotkey") or "`").split("+"))
+
+
+def hotkey_parts(value):
+    return tuple(part.strip().lower()
+                 for part in str(value or "").split("+") if part.strip())
+
+
+KEY_PARTS = hotkey_parts(cfg.get("hotkey") or "`")
+DICTATION_PARTS = hotkey_parts(cfg.get("dictation_hotkey", "shift+`"))
 
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.LPCWSTR]
@@ -82,12 +91,6 @@ def log(message):
                 handle.write(line + "\n")
     except Exception:
         pass
-
-
-def agent_is_command(text):
-    from intent import strip_wake
-    matched, _ = strip_wake(text, cfg.get("wake_words", []))
-    return matched
 
 
 def acquire_single_instance(name):
@@ -225,6 +228,8 @@ buffer_lock = threading.Lock()
 stop_worker = threading.Event()
 generation = 0
 pasting = False
+capture_mode = "agent"   # agent | dictation
+capture_base = None
 agent_busy = False
 agent_cancel = None
 agent_run_token = None
@@ -268,8 +273,8 @@ def worker(gen, sess):
                 pending = np.empty(0, dtype=np.float32)
                 state.apply(events)
                 if gen == generation:
-                    status = ("Agent…" if agent and agent.is_command(state.text)
-                              else "Listening...")
+                    status = ("Agent…" if capture_mode == "agent"
+                              else "Dictation…")
                     popup.text_update(state.text, status)
             except Exception as exc:
                 log(f"stream error: {exc}")
@@ -289,10 +294,12 @@ def deliver_text(text, gen):
     if not text:
         popup.hide()
         return
-    log(f"Transcript: {text}")
-    if agent is not None and agent.is_command(text):
-        start_agent(text)
+    log(f"Transcript ({capture_mode}): {text}")
+    if capture_mode == "agent" and agent is not None:
+        start_agent(text, force=True)
         return
+    # Dictation mode always types at the cursor, even if the sentence starts
+    # with a wake word.
     pyperclip.copy(text)
     time.sleep(0.15)
     pasting = True
@@ -448,7 +455,7 @@ def cancel_agent(hide=False):
         popup.hide()
 
 
-def start_agent(text):
+def start_agent(text, force=False):
     global agent_busy, agent_cancel, agent_run_token
     cancel_agent(hide=False)
     cancel = threading.Event()
@@ -457,14 +464,16 @@ def start_agent(text):
     agent_run_token = token
     agent_busy = True
     ui = AgentUI(popup, cfg, speaker, cancel)
-    _, command = strip_wake(text, cfg.get("wake_words", []))
+    matched, command = strip_wake(text, cfg.get("wake_words", []))
+    if not matched and force:
+        command = str(text or "")
     ui.begin(command)
     popup.agent_show("Thinking…", command, ui.max_lines)
 
     def run():
         global agent_busy
         try:
-            agent.handle(text, cancel, ui)
+            agent.handle(text, cancel, ui, force=force)
         except Exception as exc:
             log(f"agent: {exc}")
             if not cancel.is_set():
@@ -476,16 +485,17 @@ def start_agent(text):
     threading.Thread(target=run, daemon=True).start()
 
 
-def start_recording():
+def start_recording(mode="agent"):
     global capturing, paused, stream, session, worker_thread, stop_worker
-    global generation, total_samples, state
+    global generation, total_samples, state, capture_mode
     if capturing:
         return
+    capture_mode = mode if mode in ("agent", "dictation") else "agent"
     if speaker is not None:
         speaker.stop()
     if agent_busy:
         cancel_agent(hide=False)
-    log("Opening microphone ...")
+    log(f"Opening microphone ... ({capture_mode})")
     generation += 1
     gen = generation
     paused = False
@@ -509,6 +519,8 @@ def start_recording():
         return
     capturing = True
     popup.show()
+    popup.text_update("", "Agent…" if capture_mode == "agent"
+                      else "Dictation…")
     if session is None:
         worker_thread = None
         log("Listening ... (local Whisper)")
@@ -520,9 +532,10 @@ def start_recording():
 
 
 def stop_recording():
-    global capturing, paused, stream
+    global capturing, paused, stream, capture_base
     if not capturing:
         return
+    capture_base = None
     gen = generation
     capturing = False
     paused = False
@@ -566,26 +579,58 @@ def on_stop_click():
         popup.hide()
 
 
-def on_key(event):
-    if pasting:
-        return
-    name = event.name.lower()
-    if name not in KEY_PARTS:
-        return
-    if event.event_type == keyboard.KEY_DOWN:
-        if len(KEY_PARTS) == 1 or all(keyboard.is_pressed(p) for p in KEY_PARTS):
-            if capturing and paused:
-                on_toggle()
-            else:
-                try:
-                    start_recording()
-                except Exception as exc:
-                    log(f"hotkey start failed: {exc!r}")
-    else:
+def _hotkey_mode(entries):
+    """Pick the most specific matching hotkey: Shift+` beats plain `."""
+    matches = []
+    for parts, mode in entries:
+        if all(keyboard.is_pressed(part) for part in parts[:-1]):
+            matches.append((len(parts), mode))
+    if not matches:
+        return None
+    return max(matches, key=lambda item: item[0])[1]
+
+
+def _bind_hotkey(base, entries):
+    def pressed(event):
+        if pasting:
+            return False
+        if capturing and paused:
+            on_toggle()
+            return False
+        mode = _hotkey_mode(entries)
+        if mode is None:
+            return False
+        global capture_base
         try:
-            stop_recording()
+            start_recording(mode)
+            if capturing:
+                capture_base = base
         except Exception as exc:
-            log(f"hotkey stop failed: {exc!r}")
+            log(f"hotkey start failed: {exc!r}")
+        return False
+
+    def released(event):
+        if pasting:
+            return False
+        if capturing and capture_base in (None, base):
+            try:
+                stop_recording()
+            except Exception as exc:
+                log(f"hotkey stop failed: {exc!r}")
+        return False
+
+    keyboard.on_press_key(base, pressed, suppress=True)
+    keyboard.on_release_key(base, released, suppress=True)
+
+
+def setup_hotkeys():
+    groups = {}
+    for parts, mode in ((KEY_PARTS, "agent"),
+                        (DICTATION_PARTS, "dictation")):
+        if parts:
+            groups.setdefault(parts[-1], []).append((parts, mode))
+    for base, entries in groups.items():
+        _bind_hotkey(base, entries)
 
 
 # ---------------------------------------------------------------------------
@@ -785,14 +830,17 @@ def check_web():
 
 # ---------------------------------------------------------------------------
 def main():
-    global cfg, engine, popup, speaker, agent, KEY_PARTS, _INSTANCE_MUTEX
-    global stt_backend, whisper_stt
+    global cfg, engine, popup, speaker, agent, KEY_PARTS, DICTATION_PARTS
+    global _INSTANCE_MUTEX, stt_backend, whisper_stt
 
     parser = argparse.ArgumentParser(description="Siri Agent")
     parser.add_argument("--demo", nargs="?", const="agent",
                         choices=["agent", "confirm", "rtl", "tts", "dictation"],
                         help="show a visual demo without the hotkey")
-    parser.add_argument("--hotkey", help="override the hotkey, e.g. ctrl+`")
+    parser.add_argument("--hotkey",
+                        help="override the agent hotkey, e.g. ctrl+`")
+    parser.add_argument("--dictation-hotkey",
+                        help="override the typing hotkey, e.g. shift+`")
     parser.add_argument("--mutex", help="override the single-instance mutex")
     parser.add_argument("--no-tts", action="store_true",
                         help="disable text-to-speech")
@@ -805,7 +853,7 @@ def main():
     parser.add_argument("--selftest", action="store_true",
                         help="test tools and TTS, then exit")
     parser.add_argument("--ask", metavar="TEXT",
-                        help="run one agent request (include the wake word)")
+                        help="run one agent request, then exit")
     args = parser.parse_args()
 
     cfg = load_config()
@@ -813,10 +861,13 @@ def main():
         cfg["tts"]["enabled"] = False
     if args.hotkey:
         cfg["hotkey"] = args.hotkey
+    if args.dictation_hotkey is not None:
+        cfg["dictation_hotkey"] = args.dictation_hotkey
     if args.mutex:
         cfg["mutex"] = args.mutex
-    KEY_PARTS = tuple(p.strip().lower()
-                      for p in (cfg.get("hotkey") or "`").split("+"))
+    KEY_PARTS = hotkey_parts(cfg.get("hotkey") or "`")
+    DICTATION_PARTS = hotkey_parts(
+        cfg.get("dictation_hotkey", "shift+`"))
 
     if args.download_stt:
         download_cfg = copy.deepcopy(cfg)
@@ -849,11 +900,6 @@ def main():
         return 0
 
     if args.ask:
-        if not agent_is_command(args.ask):
-            print("The request must start with a wake word, for example:")
-            print('  python seda.py --ask "Siri, what time is it"')
-            speaker.close()
-            return 2
         popup = GlassPopup()
         globals()["agent"] = Agent(cfg, speaker=speaker, notify=notify_user,
                                    log=log)
@@ -878,7 +924,7 @@ def main():
                 pass
 
         log(f"ask: {args.ask}")
-        start_agent(args.ask)
+        start_agent(args.ask, force=True)
         threading.Thread(target=watch, daemon=True).start()
         popup.run()
         speaker.close()
@@ -897,7 +943,10 @@ def main():
     log(f"tts: {'on' if speaker.enabled else 'off'} "
         f"voice={speaker.voice or '(default)'}")
     log(f"wake words: {', '.join(cfg.get('wake_words', []))}")
-    log(f"hotkey: {'+'.join(KEY_PARTS)}")
+    agent_key = "+".join(KEY_PARTS)
+    dictation_key = "+".join(DICTATION_PARTS)
+    log(f"agent hotkey: {agent_key}")
+    log(f"dictation hotkey: {dictation_key or 'disabled'}")
     if cfg.get("web", {}).get("enabled", True):
         log("web: " + ("ready when first used" if web.is_available()
                        else "Playwright is not installed"))
@@ -927,21 +976,14 @@ def main():
     if agent.sites is not None:
         log(f"sites: {agent.sites.count()} learned")
 
-    if len(KEY_PARTS) == 1:
-        def pressed(e):
-            on_key(e)
-            return False
+    setup_hotkeys()
 
-        def released(e):
-            on_key(e)
-            return False
-
-        keyboard.on_press_key(KEY_PARTS[0], pressed, suppress=True)
-        keyboard.on_release_key(KEY_PARTS[0], released, suppress=True)
+    ready = f"Ready. Hold {agent_key} to talk to Siri"
+    if dictation_key:
+        ready += f"; hold {dictation_key} to dictate."
     else:
-        keyboard.hook(on_key)
-
-    log("Ready. Hold the key and say 'Siri' for a command.")
+        ready += "."
+    log(ready)
     try:
         popup.run()
     except KeyboardInterrupt:

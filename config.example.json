@@ -1,5 +1,6 @@
 {
   "hotkey": "`",
+  "dictation_hotkey": "shift+`",
   "mutex": "Local\\SedaAgent",
 
   "wake_words": [

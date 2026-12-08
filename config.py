@@ -19,7 +19,8 @@ BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "config.json"
 
 DEFAULTS = {
-    "hotkey": "`",
+    "hotkey": "`",              # agent mode
+    "dictation_hotkey": "shift+`",  # plain typing/dictation mode
     "mutex": "Local\\SedaAgent",
     "wake_words": [
         "siri", "hey siri", "ok siri", "okay siri",

@@ -1,12 +1,15 @@
 # Siri Agent
 
 Siri Agent is the voice-command edition of [Seda](https://github.com/akitoohashi29-blip/seda):
-the same tiny glass pill, the same hold-to-talk hotkey, and the same Persian +
-English dictation — plus a wake word, text-to-speech, local computer tools, and
-an optional model brain for free-form requests.
+the same tiny glass pill, the same Persian + English dictation, and now two
+deliberate modes — agent and typing — plus text-to-speech, local computer
+tools, real Chrome navigation, and an optional model brain.
 
-Hold the hotkey and speak normally to dictate. Start the sentence with **Siri**
-(or **سیری**) to give the assistant a command instead.
+Hold the **backtick key** (`` ` ``) to talk to Siri: everything you say is a
+command, so you no longer have to pronounce a wake word. Hold **Shift +
+backtick** (`` shift+` ``) to dictate at the cursor instead. A leading **Siri**
+(or **سیری**) is still accepted and stripped in agent mode if you say it out of
+habit.
 
 ![Siri Agent card](docs/screenshot-agent.png)
 
@@ -14,8 +17,10 @@ Hold the hotkey and speak normally to dictate. Start the sentence with **Siri**
 
 ## What is new
 
-- **Wake word routing** — "Siri, open Chrome" is an agent command; everything
-  else is pasted as dictation, exactly as before.
+- **Separate agent and typing hotkeys** — hold the backtick key (`` ` ``) and
+  everything is an agent command; hold Shift + backtick (`` shift+` ``) and
+  everything is pasted as dictation. The wake word becomes optional instead of
+  the thing that decides the mode.
 - **Local tools, no model required** — open apps and sites, web search, timers,
   media/volume keys, clipboard, files, and PowerShell.
 - **Chat-style answers** — with a brain configured, Siri answers questions and
@@ -89,53 +94,58 @@ tools work, but free-form questions get a short "add a brain" notice.
 
 ## Usage
 
-- **Hold `` ` ``** and speak.
-- Release to finish.
-- If the transcript starts with a wake word, the agent handles it. Otherwise
-  the text is pasted at the cursor, exactly like the original Seda app.
+- **Hold the backtick key (`` ` ``) for agent mode** and speak. The whole
+  transcript is treated as a command; no wake word is required. If you do say
+  "Siri" or "سیری" at the start, it is stripped before the request is routed.
+- **Hold Shift + backtick (`` shift+` ``) for typing mode** and speak. The
+  transcript is pasted at the cursor, even if it starts with a word that sounds
+  like the wake word.
+- Release the hotkey to finish. The card shows **Agent…** or **Dictation…**
+  while listening.
 - In agent mode the card shows a sparkle and the current step. The red stop
-  button cancels the run. Pressing the hotkey again starts a new request.
+  button cancels the run. Pressing the agent hotkey again starts a new request.
 - Confirmation cards listen for **Enter / Esc** while they are visible.
-- The wake word only counts at the beginning of the utterance. Common speech
-  recognition spellings such as "siry", "sirri", "seri", and "سیری" are accepted,
-  along with the old "Seda"/"صدا" names as compatibility aliases. A dictated
-  sentence that starts with "Siri" is treated as a command; the original Seda
-  app is still the right tool for that exact case.
+- The wake word is optional now. When used, common speech recognition spellings
+  such as "siry", "sirri", "seri", and "سیری" are accepted, along with the old
+  "Seda"/"صدا" names as compatibility aliases.
 
 ### Example commands
 
+With agent mode you can say these without the wake word (a leading "Siri,"
+also works):
+
 ```text
-Siri, open Chrome
-Siri, open the calculator
-Siri, open example.com
-Siri, open amazon.com and search for usb hub
-Siri, explain how a lithium battery works
-Siri, set a timer for 5 minutes
-Siri, what time is it
-Siri, read notes.txt
-Siri, list my Downloads folder
-Siri, write hello world to notes.txt
-Siri, run ipconfig
-Siri, copy the meeting is at five
-Siri, what's on the clipboard
-Siri, next track
-Siri, volume up
-Siri, mute
-Siri, open C:\Users\You\notes.txt
+open Chrome
+open the calculator
+open example.com
+open amazon.com and search for usb hub
+explain how a lithium battery works
+set a timer for 5 minutes
+what time is it
+read notes.txt
+list my Downloads folder
+write hello world to notes.txt
+run ipconfig
+copy the meeting is at five
+what's on the clipboard
+next track
+volume up
+mute
+open C:\Users\You\notes.txt
 ```
 
-Persian works with the same wake word list:
+Persian works the same way; saying "سیری" is optional in agent mode:
 
 ```text
-سیری، ساعت چنده
-سیری، تاریخ امروز
-سیری، کروم را باز کن
-سیری، برو به example.com
-سیری، تایمر ۵ دقیقه
-سیری، فایل notes.txt را بخوان
-سیری، پوشه Downloads را نشان بده
-سیری، صدای موسیقی را کم کن
-سیری، بی صدا
+ساعت چنده
+تاریخ امروز
+کروم را باز کن
+برو به example.com
+تایمر ۵ دقیقه
+فایل notes.txt را بخوان
+پوشه Downloads را نشان بده
+صدای موسیقی را کم کن
+بی صدا
 ```
 
 Anything the offline parser does not recognise goes to the brain, if one is
@@ -365,8 +375,8 @@ output, and a read-only allow-list for commands that do not need confirmation.
   confirmation. Typing into password/payment fields also waits for confirmation.
 - **Website memory is local.** `site_memory.json` and `.siri-browser` can contain
   page data and cookies. They are git-ignored and never synced by the app.
-- **No auto-run on start.** Siri Agent only acts after you hold the hotkey and
-  speak.
+- **No auto-run on start.** Siri Agent only acts after you hold a hotkey and
+  speak; the mode is chosen by which hotkey you hold.
 - **Stop is always available.** The red stop button cancels the current request
   and stops speech. Starting a new dictation also cancels the previous run.
 
@@ -377,8 +387,9 @@ output, and a read-only allow-list for commands that do not need confirmation.
 
 | Key | Default | Notes |
 | --- | --- | --- |
-| `hotkey` | `` ` `` | Use `ctrl+shift+f9` style for side-by-side testing |
-| `wake_words` | `siri`, `hey siri`, `سیری`, … | Matched at the start of the utterance; common STT spellings are accepted |
+| `hotkey` | `` ` `` | Agent hotkey; hold to talk to Siri, no wake word needed |
+| `dictation_hotkey` | Shift + backtick | Typing hotkey; hold to paste dictation. Set to empty to disable |
+| `wake_words` | `siri`, `hey siri`, `سیری`, … | Optional in agent mode; stripped when spoken. Common STT spellings are accepted |
 | `brain.provider` | `none` | `none`, `openai`, or `ollama` |
 | `brain.base_url` | OpenAI | Any OpenAI-compatible `/v1` endpoint |
 | `brain.model` | `gpt-4.1-mini` | Deep tier; must support tool calling for free-form actions |
@@ -485,13 +496,13 @@ accurate but slower.
 .venv\Scripts\python seda.py --check-web         # test the controlled browser
 .venv\Scripts\python seda.py --download-stt      # download the Whisper model
 .venv\Scripts\python seda.py --selftest          # test tools, timer, and TTS
-.venv\Scripts\python seda.py --ask "Siri, what time is it"  # one request, then exit
+.venv\Scripts\python seda.py --ask "what time is it"   # one request, then exit
 .venv\Scripts\python seda.py --demo agent        # visual demo, no hotkey
 .venv\Scripts\python seda.py --demo confirm
 .venv\Scripts\python seda.py --demo rtl
 .venv\Scripts\python seda.py --demo tts
 .venv\Scripts\python seda.py --demo dictation
-.venv\Scripts\python seda.py --hotkey ctrl+shift+f9
+.venv\Scripts\python seda.py --hotkey ctrl+shift+f9 --dictation-hotkey ctrl+shift+f10
 .venv\Scripts\python seda.py --no-tts
 ```
 
@@ -500,10 +511,11 @@ real app is running.
 
 ### Running beside the original Seda
 
-The original app already owns `` ` ``. To try Siri Agent without stopping it:
+The original app already owns the backtick key (and therefore Shift+backtick).
+To try Siri Agent without stopping it, move both Siri hotkeys:
 
 ```powershell
-.venv\Scripts\python seda.py --hotkey ctrl+shift+f9 --mutex Local\SedaAgentTest
+.venv\Scripts\python seda.py --hotkey ctrl+shift+f9 --dictation-hotkey ctrl+shift+f10 --mutex Local\SedaAgentTest
 ```
 
 When you are ready to switch, quit the old app, remove its Startup shortcut,
@@ -513,8 +525,10 @@ argument `seda.py` (working directory: this folder) in
 
 ## Troubleshooting
 
-- **Hotkey does nothing** — another app may own it (the original Seda owns
-  `` ` `` while running). Stop that instance or pass `--hotkey`.
+- **Hotkey does nothing** — another app may own it (the original Seda owns the
+  backtick key and Shift+backtick while running). Stop that instance or pass
+  `--hotkey` and `--dictation-hotkey`. On layouts without a backtick key, choose
+  another pair.
 - **No answer sound** — check `tts.enabled` and the Windows volume; run
   `--selftest`. Persian needs a Persian voice.
 - **"No brain" card** — free-form requests need `brain.provider` plus a key or
@@ -532,9 +546,9 @@ git-ignored.
 ## Project layout
 
 ```
-seda.py              hotkey, tinyasr audio pipeline, routing, app lifecycle
+seda.py              hotkey modes, tinyasr audio pipeline, routing, lifecycle
 ui.py                glass pill and agent card renderer (Pillow + Win32)
-agent.py             wake-word routing, local intents, model tool loop
+agent.py             Jev-first task pipeline, local intents, model tool loop
 intent.py            wake words and the offline command parser
 skills.py            local tools, confirmations, file sandbox
 web.py               Playwright browser worker and page snapshots

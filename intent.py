@@ -23,7 +23,8 @@ DIACRITICS = re.compile("[\u064b-\u065f\u0670\u200c\u200d]")
 # requiring the user to edit the wake-word list.
 WAKE_FAMILIES = (
     {"siri", "siry", "sirri", "sirry", "siree", "seree", "seery",
-     "seri", "sery", "sirii", "saddle",
+     "seri", "sery", "sirii", "sir", "sira", "sire", "sari", "sary",
+     "sirree", "saddle",
      # Compatibility aliases: tinyasr sometimes transcribes "Siri" as the
      # old name, and long-time users still say it out of habit.
      "seda", "sedda", "sada", "sadda",
