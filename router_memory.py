@@ -134,7 +134,10 @@ class RouterMemory:
             }
             self._trim()
             self._save()
-        self.log(f"router memory: learned {route} for {command[:60]!r}")
+        try:
+            self.log(f"router memory: learned {route} for {command[:60]!r}")
+        except Exception:
+            pass
 
     def _scored(self, command):
         key = normalize(command)
