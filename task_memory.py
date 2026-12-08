@@ -9,7 +9,7 @@ Every successful LLM task is stored as a small skill:
   ``read`` (replay read tools, then one synthesis call);
 * the saved answer or tool plan, and the model tier that first handled it.
 
-Jev decides whether a command belongs to a stored task. Seda does not do local
+Jev decides whether a command belongs to a stored task. Siri does not do local
 intent matching or routing; it only executes the task Jev selected. The file is
 local and can contain spoken commands, answers, and tool arguments. It is
 ignored by git.

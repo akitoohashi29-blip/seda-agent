@@ -8,6 +8,7 @@ the common, unambiguous commands so they work without any model or network.
 
 from __future__ import annotations
 
+import difflib
 import re
 from dataclasses import dataclass, field
 from urllib.parse import quote
@@ -16,6 +17,21 @@ FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "012345678
 FA_CHARS = str.maketrans({"ي": "ی", "ك": "ک", "ۀ": "ه", "ة": "ه"})
 EDGE_PUNCT = " \t\r\n.,!?;:،؛؟…\"'«»()[]{}<>"
 DIACRITICS = re.compile("[\u064b-\u065f\u0670\u200c\u200d]")
+
+# Small speech recognizers routinely spell a name differently. These families
+# let "Siri", "Siri's", "siry", "seri" and "سیری" all start a command without
+# requiring the user to edit the wake-word list.
+WAKE_FAMILIES = (
+    {"siri", "siry", "sirri", "sirry", "siree", "seree", "seery",
+     "seri", "sery", "sirii", "saddle",
+     # Compatibility aliases: tinyasr sometimes transcribes "Siri" as the
+     # old name, and long-time users still say it out of habit.
+     "seda", "sedda", "sada", "sadda",
+     "سیری", "صیری", "سیرى", "صدا", "سدا", "صدی", "سیدا"},
+)
+WAKE_FILLERS = {
+    "hey", "hi", "hello", "ok", "okay", "yo", "هی", "سلام", "اوکی",
+}
 
 
 def normalize(text):
@@ -30,28 +46,62 @@ def _clean_token(token):
     return token.strip(EDGE_PUNCT).lower()
 
 
+def _wake_token(token):
+    token = _clean_token(token)
+    return re.sub(r"['’]s$", "", token)
+
+
+def _same_wake(got, expected):
+    got = _wake_token(got)
+    expected = _wake_token(expected)
+    if not got or not expected:
+        return False
+    if got == expected:
+        return True
+    for family in WAKE_FAMILIES:
+        if got in family and expected in family:
+            return True
+    # One-character spelling slips are tolerated for longer Latin spellings.
+    # Persian stays exact (plus the family above) so ordinary words such as
+    # "سیر" are not mistaken for the wake word.
+    if (len(got) >= 4 and len(expected) >= 4 and got[0] == expected[0]
+            and got.isascii() and expected.isascii()):
+        return difflib.SequenceMatcher(None, got, expected).ratio() >= 0.84
+    return False
+
+
 def strip_wake(text, wake_words):
     """Return (is_command, remainder) if text starts with a wake word."""
     text = normalize(text)
     if not text:
         return False, ""
+    if isinstance(wake_words, str):
+        wake_words = [wake_words]
     tokens = text.split(" ")
     candidates = []
     for word in wake_words or []:
-        parts = normalize(word).split()
-        if parts:
+        parts = [_wake_token(part) for part in normalize(word).split()]
+        if parts and all(parts):
             candidates.append(parts)
     candidates.sort(key=len, reverse=True)
-    for parts in candidates:
-        if len(tokens) < len(parts):
-            continue
-        if [_clean_token(t) for t in tokens[:len(parts)]] != \
-                [_clean_token(p) for p in parts]:
-            continue
-        rest_tokens = tokens[len(parts):]
+
+    def remainder(start):
+        rest_tokens = tokens[start:]
         while rest_tokens and not _clean_token(rest_tokens[0]):
             rest_tokens.pop(0)
         return True, " ".join(rest_tokens).strip()
+
+    for parts in candidates:
+        if len(tokens) < len(parts):
+            continue
+        if all(_same_wake(tokens[i], parts[i]) for i in range(len(parts))):
+            return remainder(len(parts))
+
+    # "Hey Siri" and "OK Siri" work even when only "siri" is configured.
+    if len(tokens) >= 2 and _wake_token(tokens[0]) in WAKE_FILLERS:
+        for parts in candidates:
+            if len(parts) == 1 and _same_wake(tokens[1], parts[0]):
+                return remainder(2)
     return False, ""
 
 

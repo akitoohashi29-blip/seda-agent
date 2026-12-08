@@ -7,7 +7,7 @@ other compatible server.
 
 Jev (TypeSafe) is a decision model rather than a chat model, so it is called
 through its native ``/v1/systemone`` endpoint. It decides whether a spoken
-command is one of the tasks Seda has already learned. If it says ``new``, Seda
+command is one of the tasks Siri has already learned. If it says ``new``, Siri
 runs the normal chat model and stores the successful plan for next time.
 """
 
@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.request
 
-SYNTH_PROMPT = """You are Seda, a concise voice assistant running locally on Windows.
+SYNTH_PROMPT = """You are Siri, a concise voice assistant running locally on Windows.
 Answer the user's command using only the fresh tool results in this message.
 Reply in the language the user used. Keep the answer under about 50 words,
 plain text, no markdown. Never invent data that is not in the tool results.
@@ -225,9 +225,11 @@ class Brain:
                    if isinstance(task, dict) and task.get("id")]
         state = {
             "command": command,
-            "assistant": ("Seda is a voice assistant on Windows. It has local "
-                          "tools for apps, files, shell, timers and media, and "
-                          "two chat models: a fast one and a deep one."),
+            "assistant": ("Siri is a voice assistant on Windows. It has local "
+                          "tools for apps, files, shell, timers and media, a "
+                          "real browser for websites, and two chat models: a "
+                          "fast one and a deep one. It remembers successful "
+                          "website workflows."),
             "learned_tasks": catalog,
         }
         complexity_instructions = (

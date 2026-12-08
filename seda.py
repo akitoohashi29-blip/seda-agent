@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Seda Agent — on-device dictation plus a voice-driven assistant.
+"""Siri Agent — on-device dictation plus a voice-driven assistant.
 
-Hold the hotkey and speak. Utterances that start with the wake word ("Seda")
+Hold the hotkey and speak. Utterances that start with the wake word ("Siri")
 go to the agent; everything else is typed at the cursor exactly as before.
 The agent runs local tools instantly and can use an OpenAI-compatible brain
 (or Ollama) for free-form requests.
@@ -10,6 +10,7 @@ Usage:
     pythonw seda.py
     python seda.py --demo agent        # visual demo, no hotkey or model
     python seda.py --check-brain       # test the configured brain
+    python seda.py --check-web         # test the browser tools
     python seda.py --selftest          # test files, shell, timers, TTS
 """
 
@@ -30,6 +31,7 @@ import numpy as np
 import pyperclip
 import sounddevice as sd
 
+import web
 from agent import Agent
 from config import brain_ready, is_cloud, load as load_config, masked_key
 from intent import strip_wake
@@ -89,7 +91,7 @@ def agent_is_command(text):
 
 
 def acquire_single_instance(name):
-    """Return a mutex handle, or None when Seda Agent is already running."""
+    """Return a mutex handle, or None when Siri Agent is already running."""
     handle = _kernel32.CreateMutexW(None, False, name)
     if not handle:
         return None
@@ -596,7 +598,7 @@ def run_demo(kind):
     def script():
         time.sleep(0.6)
         if kind == "agent":
-            sample = "Seda, open Chrome"
+            sample = "Siri, open Chrome"
             demo_popup.show()
             time.sleep(0.6)
             demo_popup.text_update(sample, "Agent…")
@@ -618,7 +620,7 @@ def run_demo(kind):
                 "Listening...")
             time.sleep(6.0)
         elif kind == "confirm":
-            sample = "Seda, run ipconfig"
+            sample = "Siri, run ipconfig"
             demo_popup.agent_show("Thinking…", sample, 10)
             time.sleep(0.7)
             demo_popup.confirm("Run this command?\nipconfig", "Enter / Esc")
@@ -631,7 +633,7 @@ def run_demo(kind):
                 demo_speaker.say(answer)
             time.sleep(9.0)
         elif kind == "tts":
-            answer = "Seda is online. Hold the key and speak after my name."
+            answer = "Siri is online. Hold the key and speak after my name."
             demo_popup.agent_show("Ready", answer, 6)
             demo_popup.agent_finish(answer, "Done", 8.0, 6)
             if demo_speaker is not None:
@@ -652,7 +654,7 @@ def run_selftest():
     import shutil
     import skills
 
-    root = Path.home() / "SedaAgentTest"
+    root = Path.home() / "SiriAgentTest"
     shutil.rmtree(root, ignore_errors=True)
     root.mkdir(parents=True, exist_ok=True)
     seen = {"notify": [], "said": []}
@@ -676,7 +678,7 @@ def run_selftest():
 
     path = root / "hello.txt"
     check("write_file", skills.execute(
-        "write_file", {"path": str(path), "content": "hello from Seda"}, ctx))
+        "write_file", {"path": str(path), "content": "hello from Siri"}, ctx))
     check("read_file", skills.execute(
         "read_file", {"path": str(path)}, ctx))
     check("list_dir", skills.execute(
@@ -692,7 +694,7 @@ def run_selftest():
     check("timer_fired", "ok" if seen["notify"] else "ERROR: no notification")
     shutil.rmtree(root, ignore_errors=True)
     if speaker is not None and speaker.enabled:
-        speaker.say("Seda self test finished.")
+        speaker.say("Siri self test finished.")
         time.sleep(2.5)
     print("SELFTEST", "PASS" if all(results) else "FAIL")
     return all(results)
@@ -750,12 +752,43 @@ def check_brain():
     return code
 
 
+def check_web():
+    import shutil
+    import tempfile
+
+    web_cfg = cfg.get("web", {})
+    print(f"enabled  : {web_cfg.get('enabled', True)}")
+    print(f"browser  : {web_cfg.get('browser', 'auto')}")
+    if not web_cfg.get("enabled", True):
+        print("Web control is disabled in config.json.")
+        return 0
+    if not web.is_available():
+        print("Playwright is missing. Run:")
+        print("  .venv\\Scripts\\python -m pip install -r requirements.txt")
+        return 1
+    check_cfg = copy.deepcopy(cfg)
+    profile = tempfile.mkdtemp(prefix="siri-web-check-")
+    check_cfg.setdefault("web", {})["profile"] = profile
+    browser = web.Browser(check_cfg, log=print)
+    try:
+        result = browser.call("navigate", url="https://example.com")
+        lines = [line for line in result.splitlines() if line.strip()]
+        print("Web OK   :", " | ".join(lines[:3])[:300])
+    except Exception as exc:
+        print("Web FAIL :", exc)
+        return 1
+    finally:
+        browser.close()
+        shutil.rmtree(profile, ignore_errors=True)
+    return 0
+
+
 # ---------------------------------------------------------------------------
 def main():
     global cfg, engine, popup, speaker, agent, KEY_PARTS, _INSTANCE_MUTEX
     global stt_backend, whisper_stt
 
-    parser = argparse.ArgumentParser(description="Seda Agent")
+    parser = argparse.ArgumentParser(description="Siri Agent")
     parser.add_argument("--demo", nargs="?", const="agent",
                         choices=["agent", "confirm", "rtl", "tts", "dictation"],
                         help="show a visual demo without the hotkey")
@@ -765,6 +798,8 @@ def main():
                         help="disable text-to-speech")
     parser.add_argument("--check-brain", action="store_true",
                         help="test the configured model and exit")
+    parser.add_argument("--check-web", action="store_true",
+                        help="test the controlled browser and exit")
     parser.add_argument("--download-stt", action="store_true",
                         help="download the local Whisper model and exit")
     parser.add_argument("--selftest", action="store_true",
@@ -797,6 +832,9 @@ def main():
     if args.check_brain:
         return check_brain()
 
+    if args.check_web:
+        return check_web()
+
     speaker = Speaker(cfg, log=log)
     if args.selftest:
         ok = False
@@ -813,7 +851,7 @@ def main():
     if args.ask:
         if not agent_is_command(args.ask):
             print("The request must start with a wake word, for example:")
-            print('  python seda.py --ask "Seda, what time is it"')
+            print('  python seda.py --ask "Siri, what time is it"')
             speaker.close()
             return 2
         popup = GlassPopup()
@@ -844,21 +882,27 @@ def main():
         threading.Thread(target=watch, daemon=True).start()
         popup.run()
         speaker.close()
+        web.shutdown()
         return 0
 
     _INSTANCE_MUTEX = acquire_single_instance(cfg.get("mutex")
                                              or "Local\\SedaAgent")
     if _INSTANCE_MUTEX is None:
-        log("Seda Agent is already running.")
+        log("Siri Agent is already running.")
         return 0
 
-    log("Seda Agent starting")
+    log("Siri Agent starting")
     log(f"brain: {cfg['brain'].get('provider')} "
         f"ready={brain_ready(cfg)} model={cfg['brain'].get('model')}")
     log(f"tts: {'on' if speaker.enabled else 'off'} "
         f"voice={speaker.voice or '(default)'}")
     log(f"wake words: {', '.join(cfg.get('wake_words', []))}")
     log(f"hotkey: {'+'.join(KEY_PARTS)}")
+    if cfg.get("web", {}).get("enabled", True):
+        log("web: " + ("ready when first used" if web.is_available()
+                       else "Playwright is not installed"))
+    else:
+        log("web: disabled")
 
     stt_backend = (cfg.get("stt", {}).get("backend") or "tinyasr").lower()
     if stt_backend not in ("tinyasr", "whisper"):
@@ -880,6 +924,8 @@ def main():
     agent = Agent(cfg, speaker=speaker, notify=notify_user, log=log)
     if agent.learning is not None:
         log(f"tasks: {agent.learning.count()} learned")
+    if agent.sites is not None:
+        log(f"sites: {agent.sites.count()} learned")
 
     if len(KEY_PARTS) == 1:
         def pressed(e):
@@ -895,13 +941,14 @@ def main():
     else:
         keyboard.hook(on_key)
 
-    log("Ready. Hold the key and say 'Seda' for a command.")
+    log("Ready. Hold the key and say 'Siri' for a command.")
     try:
         popup.run()
     except KeyboardInterrupt:
         pass
     finally:
         keyboard.unhook_all()
+        web.shutdown()
         speaker.close()
     return 0
 

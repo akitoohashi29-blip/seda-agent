@@ -72,7 +72,7 @@ def hero():
 if __name__ == "__main__":
     hero()
     shot("answer", "Chrome is opening. Anything else?", "Done")
-    shot("thinking", "Seda, read notes.txt", "Thinking…")
+    shot("thinking", "Siri, read notes.txt", "Thinking…")
     shot("confirm", "Run this command?\nipconfig", "Enter / Esc")
     shot("long", "Here is the summary you asked for: the file has three "
          "sections. The first covers the schedule, the second lists the "

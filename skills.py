@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local tools: apps, media, timers, clipboard, files and shell.
+"""Local tools: apps, media, timers, clipboard, files, shell and the browser.
 
 Every handler returns a short string that is shown in the pill and, when a
 brain is configured, sent back to the model as the tool result. Handlers that
@@ -172,6 +172,86 @@ def web_search(ctx, query):
                 "not available to you; do not summarize results you cannot see.")
     except Exception as exc:
         return f"ERROR: could not open the browser: {exc}"
+
+
+def _browser_call(ctx, action, **kwargs):
+    """Call the optional Playwright worker without importing it at startup."""
+    import web
+    return web.call(ctx.config, ctx.log, action, **kwargs)
+
+
+def browser_navigate(ctx, url):
+    url = (url or "").strip()
+    if not url:
+        return "ERROR: no URL was given."
+    try:
+        return _browser_call(ctx, "navigate", url=url)
+    except Exception as exc:
+        return f"ERROR: {exc}"
+
+
+def browser_snapshot(ctx):
+    try:
+        return _browser_call(ctx, "snapshot")
+    except Exception as exc:
+        return f"ERROR: {exc}"
+
+
+def browser_click(ctx, role="", name="", selector="", nth=0):
+    label = (name or selector or "that element").strip()
+    try:
+        import web
+        risky = web.is_risky(label)
+    except Exception:
+        risky = False
+    if risky and ctx.config.get("web", {}).get("confirm_risky", True):
+        if not _ask(ctx, "Do this on the website?", f"Click: {label}"):
+            return "The user declined to click that."
+    try:
+        return _browser_call(ctx, "click", role=role, name=name,
+                             selector=selector, nth=nth)
+    except Exception as exc:
+        return f"ERROR: {exc}"
+
+
+def browser_type(ctx, text, role="", name="", selector="", nth=0,
+                 submit=False):
+    label = (name or selector or role or "").strip()
+    try:
+        import web
+        sensitive = web.is_sensitive(label) or web.is_secret_text(text)
+    except Exception:
+        sensitive = False
+    if sensitive and ctx.config.get("web", {}).get("confirm_risky", True):
+        if not _ask(ctx, "Type sensitive information?",
+                    f"Field: {label or 'focused field'}"):
+            return "The user declined to type that."
+    try:
+        return _browser_call(ctx, "type", text=text, role=role, name=name,
+                             selector=selector, nth=nth, submit=submit)
+    except Exception as exc:
+        return f"ERROR: {exc}"
+
+
+def browser_press(ctx, key):
+    try:
+        return _browser_call(ctx, "press", key=key)
+    except Exception as exc:
+        return f"ERROR: {exc}"
+
+
+def browser_scroll(ctx, direction="down", pages=1):
+    try:
+        return _browser_call(ctx, "scroll", direction=direction, pages=pages)
+    except Exception as exc:
+        return f"ERROR: {exc}"
+
+
+def browser_back(ctx):
+    try:
+        return _browser_call(ctx, "back")
+    except Exception as exc:
+        return f"ERROR: {exc}"
 
 
 def media(ctx, action):
@@ -507,9 +587,49 @@ TOOLS = {
         _params({"url": S}, ["url"]), open_url),
     "web_search": Tool(
         "web_search",
-        "Open a search engine page for a query. Returns no page contents, so "
-        "never summarize or invent results.",
+        "Open a search engine page for a query. Returns no page contents; use "
+        "browser_navigate and browser_snapshot when you need to read results.",
         _params({"query": S}, ["query"]), web_search),
+    "browser_navigate": Tool(
+        "browser_navigate",
+        "Open an http(s) URL in the controlled browser and return the page "
+        "title, visible text, and interactive elements. Use this for any "
+        "website task instead of guessing what a page contains.",
+        _params({"url": S}, ["url"]), browser_navigate),
+    "browser_snapshot": Tool(
+        "browser_snapshot",
+        "Return the current page's title, URL, visible text, and interactive "
+        "elements. Call it after actions or when the task asks for page data.",
+        _params({}, []), browser_snapshot),
+    "browser_click": Tool(
+        "browser_click",
+        "Click an element by its ARIA role and accessible name from the latest "
+        "snapshot, or by CSS selector. Use nth (0-based) when the same role and "
+        "name appears more than once. Returns the updated page snapshot.",
+        _params({"role": S, "name": S, "selector": S, "nth": N},
+                []), browser_click),
+    "browser_type": Tool(
+        "browser_type",
+        "Fill a text field identified by ARIA role and accessible name (or CSS "
+        "selector), then optionally press Enter. With no target, types into the "
+        "focused element. submit=true already presses Enter; do not click the "
+        "search button afterwards. Returns the updated page snapshot.",
+        _params({"text": S, "role": S, "name": S, "selector": S, "nth": N,
+                 "submit": {"type": "boolean"}}, ["text"]), browser_type),
+    "browser_press": Tool(
+        "browser_press",
+        "Press a keyboard key in the page, such as Enter, Tab, Escape, "
+        "PageDown, ArrowDown, or Control+L.",
+        _params({"key": S}, ["key"]), browser_press),
+    "browser_scroll": Tool(
+        "browser_scroll",
+        "Scroll the current page up or down and return the updated snapshot.",
+        _params({"direction": {"type": "string", "enum": ["up", "down"]},
+                 "pages": N}, []), browser_scroll),
+    "browser_back": Tool(
+        "browser_back",
+        "Go back one page in the controlled browser and return the snapshot.",
+        _params({}, []), browser_back),
     "media": Tool(
         "media", "Control media playback and system volume.",
         _params({"action": {"type": "string",

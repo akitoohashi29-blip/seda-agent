@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Configuration for Seda Agent.
+"""Configuration for Siri Agent.
 
 Defaults live here; an optional ``config.json`` next to this file can override
 any of them. Secrets are never committed: put an API key in ``config.json``
-(ignored by git) or in the ``SEDA_API_KEY`` environment variable.
+(ignored by git) or in the ``SIRI_API_KEY`` environment variable. The legacy
+``SEDA_API_KEY`` name is still accepted.
 """
 
 from __future__ import annotations
@@ -20,17 +21,21 @@ CONFIG_PATH = BASE / "config.json"
 DEFAULTS = {
     "hotkey": "`",
     "mutex": "Local\\SedaAgent",
-    "wake_words": ["seda", "hey seda", "sedda", "sada", "صدا", "سدا", "صدی", "سیدا"],
+    "wake_words": [
+        "siri", "hey siri", "ok siri", "okay siri",
+        "siry", "sirri", "siree", "seri", "sery",
+        "سیری", "صیری", "هی سیری", "سیری جان",
+    ],
     "brain": {
         "provider": "none",  # none | openai | ollama
         "base_url": "https://api.openai.com/v1",
         "model": "gpt-4.1-mini",       # deep tier
         "fast_model": "gpt-4o-mini",   # cheap, quick tier
         "api_key": "",
-        "api_key_env": "SEDA_API_KEY",
+        "api_key_env": "SIRI_API_KEY",
         "temperature": 0.2,
         "max_steps": 5,
-        "fast_max_steps": 3,
+        "fast_max_steps": 4,
         "timeout": 60,
         "proxy": "",  # empty = system proxy, "direct" = no proxy, or a URL
         "router_model": "",  # e.g. typesafe/jev-1.14
@@ -45,6 +50,20 @@ DEFAULTS = {
         "match_confidence": 0.6,
         "catalog_size": 30,
         "answer_ttl_hours": 168,
+    },
+    "web": {
+        "enabled": True,
+        "browser": "auto",  # auto | msedge | chrome | chromium
+        "browser_path": "",
+        "headless": False,
+        "profile": ".siri-browser",
+        "memory_path": "site_memory.json",
+        "timeout": 25,
+        "text_chars": 6000,
+        "max_elements": 80,
+        "confirm_risky": True,
+        "max_sites": 40,
+        "max_recipes": 8,
     },
     "tts": {
         "enabled": True,
@@ -118,10 +137,17 @@ def load(path=None):
     brain = cfg["brain"]
     env_key = os.environ.get(brain.get("api_key_env") or "SEDA_API_KEY")
     if not env_key:
+        env_key = os.environ.get("SIRI_API_KEY")
+    if not env_key:
         env_key = os.environ.get("SEDA_API_KEY")
     if env_key:
         brain["api_key"] = env_key
     for env_name, field in (
+        ("SIRI_BRAIN_PROVIDER", "provider"),
+        ("SIRI_BRAIN_BASE_URL", "base_url"),
+        ("SIRI_BRAIN_MODEL", "model"),
+        ("SIRI_BRAIN_FAST_MODEL", "fast_model"),
+        ("SIRI_BRAIN_ROUTER_MODEL", "router_model"),
         ("SEDA_BRAIN_PROVIDER", "provider"),
         ("SEDA_BRAIN_BASE_URL", "base_url"),
         ("SEDA_BRAIN_MODEL", "model"),

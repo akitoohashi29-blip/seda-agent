@@ -3,14 +3,19 @@
   "mutex": "Local\\SedaAgent",
 
   "wake_words": [
-    "seda",
-    "hey seda",
-    "sedda",
-    "sada",
-    "صدا",
-    "سدا",
-    "صدی",
-    "سیدا"
+    "siri",
+    "hey siri",
+    "ok siri",
+    "okay siri",
+    "siry",
+    "sirri",
+    "siree",
+    "seri",
+    "sery",
+    "سیری",
+    "صیری",
+    "هی سیری",
+    "سیری جان"
   ],
 
   "brain": {
@@ -19,10 +24,10 @@
     "model": "gpt-4.1-mini",
     "fast_model": "gpt-4o-mini",
     "api_key": "",
-    "api_key_env": "SEDA_API_KEY",
+    "api_key_env": "SIRI_API_KEY",
     "temperature": 0.2,
     "max_steps": 5,
-    "fast_max_steps": 3,
+    "fast_max_steps": 4,
     "timeout": 60,
     "proxy": "",
     "router_model": "",
@@ -38,6 +43,21 @@
     "match_confidence": 0.6,
     "catalog_size": 30,
     "answer_ttl_hours": 168
+  },
+
+  "web": {
+    "enabled": true,
+    "browser": "auto",
+    "browser_path": "",
+    "headless": false,
+    "profile": ".siri-browser",
+    "memory_path": "site_memory.json",
+    "timeout": 25,
+    "text_chars": 6000,
+    "max_elements": 80,
+    "confirm_risky": true,
+    "max_sites": 40,
+    "max_recipes": 8
   },
 
   "tts": {

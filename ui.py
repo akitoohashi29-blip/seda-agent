@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seda's floating glass pill.
+"""Siri's floating glass pill.
 
 The pill is rendered with Pillow and shown through a per-pixel-alpha Win32
 layered window, giving real transparency, soft shadows and anti-aliased edges.
@@ -886,7 +886,7 @@ def ease_out(t):
 class GlassPopup:
     """Per-pixel-alpha layered pill window with a native message loop."""
 
-    CLASS = "SedaGlassPill"
+    CLASS = "SiriGlassPill"
 
     def __init__(self, on_toggle=None, on_stop=None):
         enable_dpi_awareness()
@@ -946,7 +946,7 @@ class GlassPopup:
         ex = (WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW |
               WS_EX_TOPMOST)
         hwnd = user32.CreateWindowExW(
-            ex, self.CLASS, "Seda", WS_POPUP, 0, 0, 10, 10,
+            ex, self.CLASS, "Siri", WS_POPUP, 0, 0, 10, 10,
             None, None, hinst, None)
         if not hwnd:
             raise ctypes.WinError(ctypes.get_last_error())

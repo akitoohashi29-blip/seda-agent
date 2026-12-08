@@ -1,28 +1,33 @@
-# Seda Agent
+# Siri Agent
 
-Seda Agent is the voice-command edition of [Seda](https://github.com/akitoohashi29-blip/seda):
+Siri Agent is the voice-command edition of [Seda](https://github.com/akitoohashi29-blip/seda):
 the same tiny glass pill, the same hold-to-talk hotkey, and the same Persian +
 English dictation — plus a wake word, text-to-speech, local computer tools, and
 an optional model brain for free-form requests.
 
-Hold the hotkey and speak normally to dictate. Start the sentence with **Seda**
-(or **صدا**) to give the assistant a command instead.
+Hold the hotkey and speak normally to dictate. Start the sentence with **Siri**
+(or **سیری**) to give the assistant a command instead.
 
-![Seda Agent card](docs/screenshot-agent.png)
+![Siri Agent card](docs/screenshot-agent.png)
 
-![Seda dictation pill](docs/screenshot-dictation.png)
+![Siri dictation pill](docs/screenshot-dictation.png)
 
 ## What is new
 
-- **Wake word routing** — "Seda, open Chrome" is an agent command; everything
+- **Wake word routing** — "Siri, open Chrome" is an agent command; everything
   else is pasted as dictation, exactly as before.
 - **Local tools, no model required** — open apps and sites, web search, timers,
   media/volume keys, clipboard, files, and PowerShell.
+- **Real website control** — a Playwright-driven Edge/Chrome window can read a
+  page, click, type, scroll, and press keys. Page text is treated as data, not
+  instructions.
 - **Optional brain** — any OpenAI-compatible chat API (OpenAI, OpenRouter,
   DeepSeek, Groq, LM Studio…) or a local Ollama server. The model can call the
   same local tools.
-- **Learns repeat tasks** — Jev recognizes paraphrases of successful tasks and
-  Seda replays the saved plan with no chat-model call.
+- **Learns repeat tasks and sites** — Jev recognizes paraphrases of successful
+  tasks and Siri replays the saved plan with no chat-model call. Successful
+  website workflows are also remembered per domain, so new requests on the same
+  site start with the search box and flow already known.
 - **Local speech models** — the bundled tinyasr engine is offline and streams
   English + Persian text as you speak. An optional Whisper model is available
   for higher accuracy; it also runs entirely on the machine.
@@ -39,12 +44,14 @@ Hold the hotkey and speak normally to dictate. Start the sentence with **Seda**
 - Python 3.12, 64-bit
 - A microphone
 - ~40 MB for the bundled speech model and engine
+- Microsoft Edge or Google Chrome for website control
 - Optional: ~0.5 GB for the local Whisper `small` model
 - A brain is optional: an API key **or** [Ollama](https://ollama.com/) locally
 
-The original Seda can stay installed. Seda Agent is a separate app with its own
-folder, mutex (`Local\SedaAgent`), and log file, so the two can run side by side
-on different hotkeys.
+The original Seda app can stay installed. Siri Agent is a separate app with its
+own folder, mutex (`Local\SedaAgent`), and log file, so the two can run side by
+side on different hotkeys. The executable is still `seda.py` and the deployment
+folder keeps its old name so existing shortcuts continue to work.
 
 ## Setup
 
@@ -57,6 +64,11 @@ py -3.12 -m venv .venv
 ```
 
 Or double-click `start.bat` after creating the virtual environment.
+
+`requirements.txt` installs the Playwright Python package. The app drives the
+Edge or Chrome already installed on Windows, so there is no extra browser
+download. If you prefer Playwright's bundled Chromium, run
+`.venv\Scripts\playwright install chromium` and set `"web": {"browser": "chromium"}`.
 
 For the optional local Whisper speech model:
 
@@ -76,47 +88,49 @@ tools work, but free-form questions get a short "add a brain" notice.
 - **Hold `` ` ``** and speak.
 - Release to finish.
 - If the transcript starts with a wake word, the agent handles it. Otherwise
-  the text is pasted at the cursor, exactly like the original Seda.
+  the text is pasted at the cursor, exactly like the original Seda app.
 - In agent mode the card shows a sparkle and the current step. The red stop
   button cancels the run. Pressing the hotkey again starts a new request.
 - Confirmation cards listen for **Enter / Esc** while they are visible.
-- The wake word only counts at the beginning of the utterance. A dictated
-  sentence that starts with "Seda" is treated as a command; the original Seda
+- The wake word only counts at the beginning of the utterance. Common speech
+  recognition spellings such as "siry", "sirri", "seri", and "سیری" are accepted,
+  along with the old "Seda"/"صدا" names as compatibility aliases. A dictated
+  sentence that starts with "Siri" is treated as a command; the original Seda
   app is still the right tool for that exact case.
 
 ### Example commands
 
 ```text
-Seda, open Chrome
-Seda, open the calculator
-Seda, open example.com
-Seda, search for the weather in Tehran
-Seda, set a timer for 5 minutes
-Seda, what time is it
-Seda, read notes.txt
-Seda, list my Downloads folder
-Seda, write hello world to notes.txt
-Seda, run ipconfig
-Seda, copy the meeting is at five
-Seda, what's on the clipboard
-Seda, next track
-Seda, volume up
-Seda, mute
-Seda, open C:\Users\You\notes.txt
+Siri, open Chrome
+Siri, open the calculator
+Siri, open example.com
+Siri, open amazon.com and search for usb hub
+Siri, set a timer for 5 minutes
+Siri, what time is it
+Siri, read notes.txt
+Siri, list my Downloads folder
+Siri, write hello world to notes.txt
+Siri, run ipconfig
+Siri, copy the meeting is at five
+Siri, what's on the clipboard
+Siri, next track
+Siri, volume up
+Siri, mute
+Siri, open C:\Users\You\notes.txt
 ```
 
 Persian works with the same wake word list:
 
 ```text
-صدا، ساعت چنده
-صدا، تاریخ امروز
-صدا، کروم را باز کن
-صدا، برو به example.com
-صدا، تایمر ۵ دقیقه
-صدا، فایل notes.txt را بخوان
-صدا، پوشه Downloads را نشان بده
-صدا، صدای موسیقی را کم کن
-صدا، بی صدا
+سیری، ساعت چنده
+سیری، تاریخ امروز
+سیری، کروم را باز کن
+سیری، برو به example.com
+سیری، تایمر ۵ دقیقه
+سیری، فایل notes.txt را بخوان
+سیری، پوشه Downloads را نشان بده
+سیری، صدای موسیقی را کم کن
+سیری، بی صدا
 ```
 
 Anything the offline parser does not recognise goes to the brain, if one is
@@ -144,25 +158,26 @@ Copy `config.example.json` to `config.json` (it is git-ignored) and edit the
 Prefer keeping the key out of the file:
 
 ```powershell
-setx SEDA_API_KEY "sk-..."   # new terminals
+setx SIRI_API_KEY "sk-..."   # new terminals
 ```
 
-The app also reads `SEDA_BRAIN_PROVIDER`, `SEDA_BRAIN_BASE_URL`,
-`SEDA_BRAIN_MODEL`, `SEDA_BRAIN_FAST_MODEL`, and `SEDA_BRAIN_ROUTER_MODEL`.
+The app also reads `SIRI_BRAIN_PROVIDER`, `SIRI_BRAIN_BASE_URL`,
+`SIRI_BRAIN_MODEL`, `SIRI_BRAIN_FAST_MODEL`, and `SIRI_BRAIN_ROUTER_MODEL`.
+The old `SEDA_*` names are still accepted.
 Works with OpenRouter, DeepSeek, Groq, LM Studio, and other servers that
 implement `/chat/completions` with tool calling.
 
 ### Jev-first task routing
 
 Set `fast_model` to a cheap model for short requests and keep `model` for
-multi-step work. Seda does not parse commands or choose a tier itself: every
+multi-step work. Siri does not parse commands or choose a tier itself: every
 free-form request goes first to [Jev](https://typesafe.ai), a System One
 decision model. Jev answers two questions in one call:
 
-1. Is this one of the tasks Seda has already learned, or is it `new`?
+1. Is this one of the tasks Siri has already learned, or is it `new`?
 2. Is it `simple` or `complex`?
 
-If Jev recognizes a learned task, Seda executes its saved plan directly. If Jev
+If Jev recognizes a learned task, Siri executes its saved plan directly. If Jev
 says `new`, the fast or deep chat model does the work. A recognized task is
 handled without a chat-model planning loop.
 
@@ -190,7 +205,7 @@ nothing, or hits its step limit, the request is retried on the deep model.
 ```json
 {
   "brain": {
-    "fast_max_steps": 3,
+    "fast_max_steps": 4,
     "escalate_fast_errors": true,
     "proxy": "direct"
   }
@@ -202,7 +217,7 @@ URL such as `"http://127.0.0.1:8080"`.
 
 ### Learning repeat tasks
 
-After a successful new task, Seda stores a compact entry in `task_memory.json`:
+After a successful new task, Siri stores a compact entry in `task_memory.json`:
 
 - the description, example phrasings, and key details Jev uses to recognize it;
 - `answer`, `action`, or `read`, plus the saved answer or tool plan;
@@ -229,6 +244,40 @@ unchanged; otherwise the full LLM loop redoes it and updates the saved task.
 `task_memory.json` is local and git-ignored because it can contain spoken
 commands, answers, and tool arguments. Delete it to forget everything, or set
 `learning.enabled: false` to disable learning.
+
+### Websites and learned site workflows
+
+Browser tasks use a visible Edge or Chrome window controlled through Playwright.
+The window has its own local profile in `.siri-browser`, so logins can survive
+restarts without touching your normal browser profile. The tools are:
+
+- `browser_navigate` — open a URL and return the page title, visible text, and
+  named interactive elements. If the model does not know a site's address, it
+  can open `https://duckduckgo.com/?q=...` in the same controlled browser;
+- `browser_snapshot` — read the current page again;
+- `browser_click` / `browser_type` — act by ARIA role and accessible name (with
+  `nth` for duplicates) or by CSS selector;
+- `browser_press`, `browser_scroll`, `browser_back` — keyboard and navigation.
+
+A successful task is stored twice: the full replay plan goes into
+`task_memory.json`, and a compact workflow summary goes into `site_memory.json`
+under the site's domain. On a later *new* task for the same site, Siri gives the
+planner those learned workflows as hints. For example, after a successful
+Amazon search it already knows the search box and flow, so the next Amazon
+request needs fewer discovery steps. Repeated identical tasks still go through
+Jev and replay the saved plan without a planning loop.
+
+`site_memory.json` is local and git-ignored. It stores page URLs without query
+strings, element labels, and non-sensitive typed values; values typed into
+password, card, PIN, OTP, or token fields are not saved. Tasks that type into
+those fields are not learned at all. Delete `site_memory.json` to forget site
+workflows, or set `web.memory_path` to a different file.
+
+Check the browser installation without starting the hotkey:
+
+```powershell
+.venv\Scripts\python seda.py --check-web
+```
 
 ### Ollama (fully local)
 
@@ -269,6 +318,11 @@ Check the connection without starting the hotkey:
 | `open_app` | Open an installed app by name | — |
 | `open_url` | Open an http(s) page | — |
 | `web_search` | Open a DuckDuckGo search (it cannot read the results) | — |
+| `browser_navigate` | Open a URL in the controlled browser and read the page | — |
+| `browser_snapshot` | Read the current page's text and interactive elements | — |
+| `browser_click` | Click a named element | Buy, pay, send, delete, download, install, and similar labels |
+| `browser_type` | Fill a field, optionally press Enter | Password, card, PIN, OTP, and token fields |
+| `browser_press` / `browser_scroll` / `browser_back` | Keyboard, scrolling, history | — |
 | `media` | Play/pause, next/previous, mute, volume | — |
 | `set_timer` | Timer that notifies and speaks | — |
 | `clipboard` | Read or write the clipboard | — |
@@ -299,7 +353,12 @@ output, and a read-only allow-list for commands that do not need confirmation.
   is treated as local and does not trigger cloud file-sharing prompts.
 - **Dangerous actions ask first.** The confirmation card suppresses Enter/Esc
   globally only while it is visible, and the app never activates its window.
-- **No auto-run on start.** Seda Agent only acts after you hold the hotkey and
+- **Web pages are untrusted data.** The prompt tells the model to ignore
+  instructions found on a page, and the model cannot click a risky label without
+  confirmation. Typing into password/payment fields also waits for confirmation.
+- **Website memory is local.** `site_memory.json` and `.siri-browser` can contain
+  page data and cookies. They are git-ignored and never synced by the app.
+- **No auto-run on start.** Siri Agent only acts after you hold the hotkey and
   speak.
 - **Stop is always available.** The red stop button cancels the current request
   and stops speech. Starting a new dictation also cancels the previous run.
@@ -312,15 +371,15 @@ output, and a read-only allow-list for commands that do not need confirmation.
 | Key | Default | Notes |
 | --- | --- | --- |
 | `hotkey` | `` ` `` | Use `ctrl+shift+f9` style for side-by-side testing |
-| `wake_words` | `seda`, `hey seda`, `صدا`, … | Matched at the start of the utterance |
+| `wake_words` | `siri`, `hey siri`, `سیری`, … | Matched at the start of the utterance; common STT spellings are accepted |
 | `brain.provider` | `none` | `none`, `openai`, or `ollama` |
 | `brain.base_url` | OpenAI | Any OpenAI-compatible `/v1` endpoint |
 | `brain.model` | `gpt-4.1-mini` | Deep tier; must support tool calling for free-form actions |
 | `brain.fast_model` | `gpt-4o-mini` | Cheap tier for short requests; falls back to `model` |
-| `brain.api_key` | empty | Prefer `SEDA_API_KEY` |
+| `brain.api_key` | empty | Prefer `SIRI_API_KEY` (`SEDA_API_KEY` still works) |
 | `brain.temperature` | `0.2` | |
 | `brain.max_steps` | `5` | Tool-call rounds on the deep tier |
-| `brain.fast_max_steps` | `3` | Tool-call rounds on the fast tier |
+| `brain.fast_max_steps` | `4` | Tool-call rounds on the fast tier |
 | `brain.timeout` | `60` | Seconds per HTTP request |
 | `brain.proxy` | empty | Empty, `direct`, or a proxy URL |
 | `brain.router_model` | empty | e.g. `typesafe/jev-1.14` (System One endpoint) |
@@ -333,6 +392,17 @@ output, and a read-only allow-list for commands that do not need confirmation.
 | `learning.match_confidence` | `0.6` | Below this, Jev's match goes to the LLM |
 | `learning.catalog_size` | `30` | Tasks sent to Jev per request |
 | `learning.answer_ttl_hours` | `168` | Saved answer lifetime |
+| `web.enabled` | `true` | Enable the controlled browser and site memory |
+| `web.browser` | `auto` | `auto`, `msedge`, `chrome`, or `chromium` |
+| `web.browser_path` | empty | Explicit browser executable, if auto-detection fails |
+| `web.headless` | `false` | Show the controlled browser window |
+| `web.profile` | `.siri-browser` | Persistent login/cookie profile (git-ignored) |
+| `web.memory_path` | `site_memory.json` | Learned site workflows (git-ignored) |
+| `web.timeout` | `25` | Seconds per page action |
+| `web.text_chars` | `6000` | Visible page text sent to the model |
+| `web.max_elements` | `80` | Interactive elements listed per snapshot |
+| `web.confirm_risky` | `true` | Confirm risky clicks and sensitive typing |
+| `web.max_sites` / `web.max_recipes` | `40` / `8` | Site memory limits |
 | `tts.enabled` | `true` | Windows SAPI only |
 | `tts.voice` | auto | A voice name from Windows, e.g. `Microsoft Zira Desktop` |
 | `tts.rate` | `0` | SAPI rate, roughly -10…10 |
@@ -363,7 +433,7 @@ output, and a read-only allow-list for commands that do not need confirmation.
 ## Text-to-speech
 
 TTS uses the voices installed in Windows through `System.Speech`, so it works
-offline and adds no dependency. Seda Agent prefers natural voices such as Zira,
+offline and adds no dependency. Siri Agent prefers natural voices such as Zira,
 Aria, or Jenny when present.
 
 Persian text is only spoken when a Persian voice is installed. Otherwise the
@@ -405,9 +475,10 @@ accurate but slower.
 ```powershell
 .venv\Scripts\python seda.py                     # normal run
 .venv\Scripts\python seda.py --check-brain       # test the configured model
+.venv\Scripts\python seda.py --check-web         # test the controlled browser
 .venv\Scripts\python seda.py --download-stt      # download the Whisper model
 .venv\Scripts\python seda.py --selftest          # test tools, timer, and TTS
-.venv\Scripts\python seda.py --ask "Seda, what time is it"  # one request, then exit
+.venv\Scripts\python seda.py --ask "Siri, what time is it"  # one request, then exit
 .venv\Scripts\python seda.py --demo agent        # visual demo, no hotkey
 .venv\Scripts\python seda.py --demo confirm
 .venv\Scripts\python seda.py --demo rtl
@@ -422,7 +493,7 @@ real app is running.
 
 ### Running beside the original Seda
 
-The original app already owns `` ` ``. To try Seda Agent without stopping it:
+The original app already owns `` ` ``. To try Siri Agent without stopping it:
 
 ```powershell
 .venv\Scripts\python seda.py --hotkey ctrl+shift+f9 --mutex Local\SedaAgentTest
@@ -459,6 +530,9 @@ ui.py                glass pill and agent card renderer (Pillow + Win32)
 agent.py             wake-word routing, local intents, model tool loop
 intent.py            wake words and the offline command parser
 skills.py            local tools, confirmations, file sandbox
+web.py               Playwright browser worker and page snapshots
+site_memory.py       learned website workflows, keyed by domain
+task_memory.py       learned task catalog and replay plans
 llm.py               OpenAI-compatible chat/tool client
 tts.py               Windows SAPI speaker
 config.py            defaults and config.json merging
@@ -470,6 +544,6 @@ tinyasr.dll          tinyasr engine for Windows
 
 ## License
 
-Seda Agent is distributed under the **GNU General Public License v3.0** because
+Siri Agent is distributed under the **GNU General Public License v3.0** because
 it bundles and links against the GPL-licensed tinyasr engine. See `LICENSE` and
 `THIRD_PARTY_NOTICES.md` for details.

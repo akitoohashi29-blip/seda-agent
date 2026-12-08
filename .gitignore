@@ -17,9 +17,13 @@ position.txt
 # Downloaded local models
 models/whisper/
 
-# Learned tasks (contain spoken commands, answers and tool arguments)
+# Learned tasks and website workflows (contain spoken commands and page data)
 task_memory.json
+site_memory.json
 router_memory.json
+
+# Local browser profile (cookies, logins)
+.siri-browser/
 
 # Local design/test output
 preview_*.png
