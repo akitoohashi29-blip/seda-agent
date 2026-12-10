@@ -21,6 +21,7 @@ import wave
 from pathlib import Path
 
 RTL_RE = re.compile("[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]")
+FA_DIGIT_RE = re.compile("[\u06f0-\u06f9\u0660-\u0669]")
 LATIN_RE = re.compile(r"[A-Za-z]")
 # Persian-only letters and common words. A Persian function word is a strong
 # signal even when a long Latin model name dominates the character count.
@@ -67,6 +68,57 @@ def clean_for_speech(text):
     text = re.sub(r"https?://\S+", "link", text)
     text = re.sub(r"\s+", " ", text).strip()
     return text
+
+
+def speech_text(text):
+    """Clean markdown and URLs before the text reaches a voice."""
+    return clean_for_speech(text)
+
+
+def _has_rtl_letters(text):
+    return any(RTL_RE.match(ch) and ch.isalpha() for ch in (text or ""))
+
+
+def speech_segments(text):
+    """Split a mixed line into runs for the matching voice.
+
+    A Persian word inside an English sentence is unreadable to the English
+    voice, and an English brand name inside Persian usually sounds fine on the
+    Persian voice. So a mostly-English line is grouped into English and Persian
+    word runs, each spoken by its own voice; a mostly-Persian line stays whole.
+    """
+    text = (text or "").strip()
+    if not text:
+        return []
+    if is_rtl(text) or not _has_rtl_letters(text):
+        return [(text, is_rtl(text))]
+
+    merged = []
+    for part in re.split(r"(\s+)", text):
+        if not part:
+            continue
+        if part.isspace():
+            if merged:
+                merged[-1][0] += part
+            continue
+        if _has_rtl_letters(part) or FA_DIGIT_RE.search(part):
+            rtl = True
+        elif LATIN_RE.search(part):
+            rtl = False
+        else:
+            # Numbers and punctuation belong to whatever came before.
+            if merged:
+                merged[-1][0] += part
+            else:
+                merged.append([part, False])
+            continue
+        if merged and merged[-1][1] == rtl:
+            merged[-1][0] += part
+        else:
+            merged.append([part, rtl])
+
+    pieces = [(piece.strip(), rtl) for piece, rtl in merged if piece.strip()]
+    return pieces or [(text, False)]
 
 
 def speech_chunks(text, limit=240):
@@ -349,7 +401,12 @@ class Speaker:
     def can_speak(self, text):
         if not self.enabled:
             return False
-        rtl = is_rtl(text)
+        segments = speech_segments(text)
+        return bool(segments) and all(
+            self._can_speak_lang(segment, rtl)
+            for segment, rtl in segments)
+
+    def _can_speak_lang(self, text, rtl):
         if not rtl and self._kokoro_configured() and \
                 not self._kokoro_failed:
             return True
@@ -363,11 +420,15 @@ class Speaker:
             return self.has_persian_voice()
         return bool(self.voices)
 
-    def say(self, text):
+    def say(self, text, on_chunk=None, on_done=None):
         if not self.enabled:
+            if on_done is not None:
+                on_done()
             return
-        text = clean_for_speech(text)
+        text = speech_text(text)
         if not text:
+            if on_done is not None:
+                on_done()
             return
         max_chars = int(self.cfg.get("max_chars", 700))
         if len(text) > max_chars:
@@ -379,28 +440,53 @@ class Speaker:
                 self._warned_fa = True
                 self.log("tts: no Persian voice available; showing the "
                          "answer without speaking it.")
+            if on_done is not None:
+                on_done()
             return
         self._stop.clear()
-        self._queue.put(text)
+        self._queue.put((text, on_chunk, on_done))
 
     def _worker(self):
         while True:
-            text = self._queue.get()
-            if text is None:
+            item = self._queue.get()
+            if item is None:
                 return
+            if isinstance(item, str):
+                text, on_chunk, on_done = item, None, None
+            else:
+                text, on_chunk, on_done = item
             try:
-                self._speak(text)
+                self._speak(text, on_chunk=on_chunk)
             except Exception as exc:
                 self.log(f"tts: {exc}")
+            finally:
+                if on_done is not None:
+                    try:
+                        on_done()
+                    except Exception as exc:
+                        self.log(f"tts: progress callback failed: {exc}")
 
-    def _speak(self, text):
+    def _speak(self, text, on_chunk=None):
         if self._stop.is_set():
             return
 
-        rtl = is_rtl(text)
+        segments = speech_segments(text)
+        if len(segments) > 1:
+            for segment, rtl in segments:
+                if self._stop.is_set():
+                    return
+                self._speak_lang(segment, rtl, on_chunk=on_chunk)
+            return
+        segment, rtl = segments[0] if segments else (text, is_rtl(text))
+        self._speak_lang(segment, rtl, on_chunk=on_chunk)
+
+    def _speak_lang(self, text, rtl, on_chunk=None):
+        if self._stop.is_set():
+            return
+
         if rtl and persian_engine(self.cfg) == "edge" and self._edge_ready():
             try:
-                self._speak_edge(text)
+                self._speak_edge(text, on_chunk=on_chunk)
                 return
             except Exception as exc:
                 self._edge_failed(exc)
@@ -408,7 +494,7 @@ class Speaker:
         if not rtl and self._kokoro_configured() and \
                 not self._kokoro_failed:
             try:
-                self._speak_kokoro(text)
+                self._speak_kokoro(text, on_chunk=on_chunk)
                 return
             except Exception as exc:
                 self.log(f"tts: Kokoro failed: {exc}; trying a fallback")
@@ -416,28 +502,28 @@ class Speaker:
         choice = self._piper_for(text)
         if choice is not None:
             try:
-                self._speak_piper(text, choice)
+                self._speak_piper(text, choice, on_chunk=on_chunk)
                 return
             except Exception as exc:
                 self.log(f"tts: Piper failed: {exc}; trying a fallback")
 
         if self._edge_ready():
             try:
-                self._speak_edge(text)
+                self._speak_edge(text, on_chunk=on_chunk)
                 return
             except Exception as exc:
                 self._edge_failed(exc)
 
         if rtl:
             if self.has_persian_voice():
-                self._speak_sapi(text)
+                self._speak_sapi(text, on_chunk=on_chunk)
             elif not self._warned_fa:
                 self._warned_fa = True
                 self.log("tts: no Persian voice available; showing the "
                          "answer without speaking it.")
             return
         if self.voices:
-            self._speak_sapi(text)
+            self._speak_sapi(text, on_chunk=on_chunk)
 
     def _volume(self):
         try:
@@ -446,7 +532,7 @@ class Speaker:
         except (TypeError, ValueError):
             return 1.0
 
-    def _speak_kokoro(self, text):
+    def _speak_kokoro(self, text, on_chunk=None):
         self._load_kokoro()
         if self._kokoro is None:
             raise RuntimeError("Kokoro is not loaded")
@@ -469,9 +555,9 @@ class Speaker:
                      f"({time.monotonic() - started:.1f}s)")
             return self._write_wav(samples, rate)
 
-        self._play_chunks(text, limit, synth)
+        self._play_chunks(text, limit, synth, on_chunk=on_chunk)
 
-    def _speak_piper(self, text, choice):
+    def _speak_piper(self, text, choice, on_chunk=None):
         name, model = choice
         voice = self._piper_voice(name, model)
         syn = self._piper[1](
@@ -496,9 +582,9 @@ class Speaker:
                 self._remove(path)
                 raise
 
-        self._play_chunks(text, limit, synth)
+        self._play_chunks(text, limit, synth, on_chunk=on_chunk)
 
-    def _play_chunks(self, text, limit, synth):
+    def _play_chunks(self, text, limit, synth, on_chunk=None):
         """Synthesize the next chunk while the current one is playing."""
         chunks = speech_chunks(text, limit)
         if not chunks:
@@ -510,6 +596,11 @@ class Speaker:
                     return
                 current = upcoming
                 upcoming = None
+                if on_chunk is not None:
+                    try:
+                        on_chunk(index, chunks[index], len(chunks))
+                    except Exception as exc:
+                        self.log(f"tts: progress callback failed: {exc}")
                 player = threading.Thread(target=self._play_file,
                                           args=(current,), daemon=True)
                 player.start()
@@ -554,7 +645,7 @@ class Speaker:
         except OSError:
             pass
 
-    def _speak_edge(self, text):
+    def _speak_edge(self, text, on_chunk=None):
         import asyncio
         import edge_tts
         import soundfile as sf
@@ -566,33 +657,34 @@ class Speaker:
         rate = str(self.cfg.get("edge_rate") or "-5%")
         pitch = str(self.cfg.get("edge_pitch") or "-1Hz")
         timeout = float(self.cfg.get("edge_timeout", 8) or 8)
-
-        async def fetch():
-            audio = bytearray()
-            comm = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
-            async for item in comm.stream():
-                if item["type"] == "audio":
-                    audio.extend(item["data"])
-            return bytes(audio)
-
-        started = time.monotonic()
-        data = asyncio.run(asyncio.wait_for(fetch(), timeout=max(3.0,
-                                                               timeout)))
-        if not data:
-            raise RuntimeError("no audio returned")
-        samples, rate_hz = sf.read(io.BytesIO(data), dtype="float32")
-        if getattr(samples, "ndim", 1) > 1:
-            samples = samples.mean(axis=1)
         volume = self._volume()
-        if volume < 1.0:
-            samples = samples * volume
-        self.log(f"tts: edge {voice} "
-                 f"({time.monotonic() - started:.1f}s)")
-        path = self._write_wav(samples, rate_hz)
-        try:
-            self._play_file(path)
-        finally:
-            self._remove(path)
+        limit = int(self.cfg.get("edge_chunk_chars", 180))
+
+        def synth(chunk):
+            async def fetch():
+                audio = bytearray()
+                comm = edge_tts.Communicate(chunk, voice, rate=rate,
+                                            pitch=pitch)
+                async for item in comm.stream():
+                    if item["type"] == "audio":
+                        audio.extend(item["data"])
+                return bytes(audio)
+
+            started = time.monotonic()
+            data = asyncio.run(asyncio.wait_for(
+                fetch(), timeout=max(3.0, timeout)))
+            if not data:
+                raise RuntimeError("no audio returned")
+            samples, rate_hz = sf.read(io.BytesIO(data), dtype="float32")
+            if getattr(samples, "ndim", 1) > 1:
+                samples = samples.mean(axis=1)
+            if volume < 1.0:
+                samples = samples * volume
+            self.log(f"tts: edge {voice} "
+                     f"({time.monotonic() - started:.1f}s)")
+            return self._write_wav(samples, rate_hz)
+
+        self._play_chunks(text, limit, synth, on_chunk=on_chunk)
 
     def _play_file(self, path):
         if self._stop.is_set():
@@ -600,7 +692,7 @@ class Speaker:
         import winsound
         winsound.PlaySound(path, winsound.SND_FILENAME)
 
-    def _speak_sapi(self, text):
+    def _speak_sapi(self, text, on_chunk=None):
         payload = base64.b64encode(text.encode("utf-8")).decode("ascii")
         voice = (self.voice or "").replace("'", "''")
         rate = int(self.cfg.get("rate", 0))

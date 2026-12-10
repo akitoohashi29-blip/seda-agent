@@ -49,6 +49,21 @@ class FastPathTests(unittest.TestCase):
         self.assertIsNone(agent.fast_site_command("عکس دیجی‌کالا رو باز کن"))
         self.assertIsNone(agent.fast_site_command("buy S22 Ultra from Digikala"))
 
+    def test_jev_prefilter_skips_commands_without_task_keywords(self):
+        catalog = [{
+            "description": "open notepad",
+            "examples": ["launch notepad"],
+            "details": ["notepad"],
+        }]
+        self.assertTrue(agent.catalog_may_match("open notepad", catalog))
+        self.assertTrue(agent.catalog_may_match(
+            "please launch Notepad for me", catalog))
+        self.assertFalse(agent.catalog_may_match(
+            "what is the capital of France?", catalog))
+        self.assertFalse(agent.catalog_may_match(
+            "hey, how is your day going?", catalog))
+        self.assertFalse(agent.catalog_may_match("thanks", catalog))
+
 
 if __name__ == "__main__":
     unittest.main()

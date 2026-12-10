@@ -46,7 +46,7 @@ def is_open_command(text):
 
 
 def _address(tts_cfg, rtl):
-    value = str((tts_cfg or {}).get("address_as", "sir") or "").strip()
+    value = str((tts_cfg or {}).get("address_as", "") or "").strip()
     if not value:
         return ""
     if rtl and value.lower() == "sir":

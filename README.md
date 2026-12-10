@@ -168,8 +168,8 @@ Copy `config.example.json` to `config.json` (it is git-ignored) and edit the
   "brain": {
     "provider": "openai",
     "base_url": "https://api.openai.com/v1",
-    "model": "gpt-4.1-mini",
-    "fast_model": "gpt-4o-mini",
+    "model": "gpt-5.4-mini",
+    "fast_model": "gpt-5.4-nano",
     "api_key": "sk-..."
   }
 }
@@ -201,13 +201,22 @@ If Jev recognizes a learned task, Siri executes its saved plan directly. If Jev
 says `new`, the fast or deep chat model does the work. A recognized task is
 handled without a chat-model planning loop.
 
+Several shortcuts keep short commands quick. With an empty task catalog Jev is
+skipped entirely, and commands whose keywords match no learned task go straight
+to the fast chat model instead of paying for a routing call. Deterministic state
+commands such as timers, the clock, media keys, and the clipboard run on the
+local parser. Jev decisions are cached for two minutes, so repeating the same
+request is cheap. When a simple tool already finishes the job — opening an app
+or a page, moving media, setting a timer — Seda answers locally instead of
+spending another model call on “it’s open.”
+
 ```json
 {
   "brain": {
     "provider": "openai",
     "base_url": "https://api.gapgpt.ir/v1",
-    "model": "gpt-4.1-mini",
-    "fast_model": "gpt-4o-mini",
+    "model": "gpt-5.4-mini",
+    "fast_model": "gpt-5.4-nano",
     "router_model": "typesafe/jev-1.14",
     "router_mode": "auto",
     "api_key": "..."
@@ -513,8 +522,8 @@ output, and a read-only allow-list for commands that do not need confirmation.
 | `wake_words` | `siri`, `hey siri`, `سیری`, … | Optional in agent mode; stripped when spoken. Common STT spellings are accepted |
 | `brain.provider` | `none` | `none`, `openai`, or `ollama` |
 | `brain.base_url` | OpenAI | Any OpenAI-compatible `/v1` endpoint |
-| `brain.model` | `gpt-4.1-mini` | Deep tier; must support tool calling for free-form actions |
-| `brain.fast_model` | `gpt-4o-mini` | Cheap tier for short requests; falls back to `model` |
+| `brain.model` | `gpt-5.4-mini` | Deep tier; must support tool calling for free-form actions |
+| `brain.fast_model` | `gpt-5.4-nano` | Quick tier for short requests; falls back to `model` |
 | `brain.api_key` | empty | Prefer `SIRI_API_KEY` (`SEDA_API_KEY` still works) |
 | `brain.temperature` | `0.2` | |
 | `brain.max_steps` | `5` | Tool-call rounds on the deep tier |
@@ -571,6 +580,7 @@ output, and a read-only allow-list for commands that do not need confirmation.
 | `tts.edge_enabled` | `true` | Online neural voice; used when `persian_engine` is `edge` |
 | `tts.edge_voice_en` | `en-GB-RyanNeural` | Online English fallback voice |
 | `tts.edge_voice_fa` | `fa-IR-FaridNeural` | Iranian Persian voice |
+| `tts.edge_chunk_chars` | `180` | Sentence-sized Edge chunks start audio sooner |
 | `tts.edge_timeout` | `8` | Seconds before the online voice gives up |
 | `tts.edge_retry_seconds` | `120` | Cooldown before retrying a failed online voice |
 | `tts.rate` | `0` | SAPI rate; also tweaks Piper speed, roughly -10…10 |
@@ -578,7 +588,7 @@ output, and a read-only allow-list for commands that do not need confirmation.
 | `tts.max_chars` | `700` | Longer answers are trimmed for speech |
 | `tts.speak_answers` | `true` | Speak local and model answers |
 | `tts.narrate_actions` | `true` | Short spoken updates while working |
-| `tts.address_as` | `sir` | How Seda addresses you; empty disables it |
+| `tts.address_as` | empty | Optional name or honorific; empty keeps it friendly and neutral |
 | `stt.backend` | `tinyasr` | `tinyasr` (bundled, streaming) or `whisper` |
 | `stt.whisper_model` | `small` | `base`, `small`, or `medium` |
 | `stt.device` | `cpu` | `cpu` or `cuda` when CTranslate2 supports it |
@@ -615,14 +625,20 @@ The online voice is retried after `tts.edge_retry_seconds` (120 by default), so
 a brief network outage falls back to Piper without waiting on every sentence.
 
 Seda also narrates what it is doing in short spoken lines: “I'm searching
-Digikala for the S25 Ultra, sir,” then “Here's the price, sir. The details are
-on the screen.” Page opens finish with “It's open and ready on your PC, sir.”
-The lines use the same warm voice, add no model calls, and are only spoken once
-per request. Set `tts.narrate_actions` to `false` for final answers only, or
-change `tts.address_as` to use a different name (an empty value drops it).
-Mixed lines follow the language of the sentence: a Persian request with an
-English model name keeps the Persian voice, and an English line with a Persian
-name keeps the English voice.
+Digikala for the S25 Ultra,” then “Here's the price. The details are on the
+screen.” Page opens finish with “It's open and ready on your PC.” The lines use
+the same warm voice, add no model calls, and are only spoken once per request.
+Set `tts.narrate_actions` to `false` for final answers only, or set
+`tts.address_as` when you want a name or honorific; the default is neutral.
+The answer card stays on screen while its audio plays and is dismissed a short
+grace period after the voice finishes, so text and speech no longer drift apart.
+
+Mixed lines are spoken in pieces. A Persian sentence with an English product
+name uses the Persian voice for the whole line; an English sentence with a
+Persian word sends only that word to the Persian voice, so the English voice
+never tries to read Persian script and vice versa. Answers are synthesized in
+sentence-sized chunks, so the first sound starts before the whole reply is
+downloaded.
 
 Download the models once (about 450 MB total):
 

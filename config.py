@@ -30,8 +30,8 @@ DEFAULTS = {
     "brain": {
         "provider": "none",  # none | openai | ollama
         "base_url": "https://api.openai.com/v1",
-        "model": "gpt-4.1-mini",       # deep tier
-        "fast_model": "gpt-4o-mini",   # cheap, quick tier
+        "model": "gpt-5.4-mini",       # deep tier
+        "fast_model": "gpt-5.4-nano",  # quick tier
         "api_key": "",
         "api_key_env": "SIRI_API_KEY",
         "temperature": 0.2,
@@ -102,6 +102,7 @@ DEFAULTS = {
         "edge_voice_fa": "fa-IR-FaridNeural",
         "edge_rate": "-5%",
         "edge_pitch": "-1Hz",
+        "edge_chunk_chars": 180,  # first audio starts before the full clip
         "edge_timeout": 8,
         "edge_retry_seconds": 120,  # wait before retrying a failed online voice
         "rate": 0,  # SAPI rate, or a speed tweak for Piper
@@ -109,7 +110,7 @@ DEFAULTS = {
         "max_chars": 700,
         "speak_answers": True,
         "narrate_actions": True,  # short spoken updates while working
-        "address_as": "sir",  # empty = no form of address
+        "address_as": "",  # empty = no form of address
     },
     "stt": {
         "backend": "tinyasr",  # tinyasr | whisper

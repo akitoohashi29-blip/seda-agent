@@ -62,10 +62,10 @@ class VoiceTests(unittest.TestCase):
     def test_persian_tries_edge_before_local_piper(self):
         speaker = self._speaker()
         calls = []
-        speaker._speak_edge = lambda text: calls.append(("edge", text))
-        speaker._speak_piper = lambda text, choice: calls.append(
+        speaker._speak_edge = lambda text, **_: calls.append(("edge", text))
+        speaker._speak_piper = lambda text, choice, **_: calls.append(
             ("piper", text))
-        speaker._speak_sapi = lambda text: calls.append(("sapi", text))
+        speaker._speak_sapi = lambda text, **_: calls.append(("sapi", text))
 
         speaker._speak("سلام، قربان.")
         self.assertEqual(calls, [("edge", "سلام، قربان.")])
@@ -74,13 +74,13 @@ class VoiceTests(unittest.TestCase):
         speaker = self._speaker()
         calls = []
 
-        def fail(text):
+        def fail(text, **_):
             raise RuntimeError("offline")
 
         speaker._speak_edge = fail
-        speaker._speak_piper = lambda text, choice: calls.append(
+        speaker._speak_piper = lambda text, choice, **_: calls.append(
             ("piper", text))
-        speaker._speak_sapi = lambda text: calls.append(("sapi", text))
+        speaker._speak_sapi = lambda text, **_: calls.append(("sapi", text))
 
         speaker._speak("سلام، قربان.")
         self.assertEqual(calls, [("piper", "سلام، قربان.")])
@@ -88,8 +88,8 @@ class VoiceTests(unittest.TestCase):
     def test_local_persian_engine_skips_edge_first(self):
         speaker = self._speaker(persian_engine="local")
         calls = []
-        speaker._speak_edge = lambda text: calls.append(("edge", text))
-        speaker._speak_piper = lambda text, choice: calls.append(
+        speaker._speak_edge = lambda text, **_: calls.append(("edge", text))
+        speaker._speak_piper = lambda text, choice, **_: calls.append(
             ("piper", text))
 
         speaker._speak("سلام، قربان.")
@@ -124,6 +124,32 @@ class VoiceTests(unittest.TestCase):
             tts.clean_for_speech("**Done** — see [the page](https://x.test)"),
             "Done — see the page")
         self.assertEqual(tts.clean_for_speech(""), "")
+
+    def test_speech_text_keeps_both_scripts(self):
+        text = "I found the قیمت for you"
+        self.assertEqual(tts.speech_text(text), text)
+
+    def test_mixed_line_splits_by_voice(self):
+        segments = tts.speech_segments("I found the قیمت for it.")
+        self.assertEqual([text for text, _ in segments],
+                         ["I found the", "قیمت", "for it."])
+        self.assertEqual([rtl for _, rtl in segments],
+                         [False, True, False])
+
+    def test_mostly_persian_line_stays_whole(self):
+        text = "قیمت Samsung Galaxy S25 Ultra را دیدم."
+        self.assertEqual(tts.speech_segments(text), [(text, True)])
+
+    def test_mixed_line_uses_each_voice(self):
+        speaker = self._speaker()
+        speaker._kokoro_failed = False
+        speaker._kokoro_configured = lambda: True
+        calls = []
+        speaker._speak_kokoro = lambda text, **_: calls.append(("en", text))
+        speaker._speak_edge = lambda text, **_: calls.append(("fa", text))
+        speaker._speak("I found the قیمت for it.")
+        self.assertEqual(calls, [("en", "I found the"), ("fa", "قیمت"),
+                                 ("en", "for it.")])
 
     def test_kokoro_defaults_are_warm(self):
         self.assertEqual(tts.kokoro_voice({}), "bm_fable")

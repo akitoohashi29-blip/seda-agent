@@ -17,6 +17,7 @@ import hashlib
 import json
 import re
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -32,19 +33,26 @@ from llm import Brain, BrainError
 from site_memory import SiteMemory
 from task_memory import TaskMemory, signature
 
-SYSTEM_PROMPT = """You are Siri, a warm, quietly witty male assistant running locally on Windows.
-The user speaks English or Persian; reply in the language they used.
-Call the user "sir" in English, or "قربان" in Persian, now and then — naturally,
-not in every sentence. You are a companion as well as an assistant, so brief,
-human reactions are welcome.
+SYSTEM_PROMPT = """You are Siri, a warm, quick-witted companion running locally on Windows.
+You are the user's friend, not a servant: relaxed, honest, a little playful.
+Write with contractions and varied sentence length; sound like a real person
+talking, not a support bot. Never use "sir", "madam", or stock assistant
+phrases such as "How can I help you today?". The user speaks English or Persian;
+reply in the language they used. Keep each answer inside one language: English
+answers must not contain Persian script, and Persian answers should use Latin
+letters only for names, brands, and model numbers.
+Be decisive and independent. When a request is clear enough, take the most
+reasonable action instead of asking another question. If a detail is genuinely
+missing, ask one short question; otherwise pick a sensible default and mention
+what you assumed in a few words.
 Your answer is shown in a small floating card and may be spoken aloud. Use plain
-text, no markdown; short paragraphs or simple hyphen lists are fine. For a
-question, explanation, or conversation, answer like a knowledgeable chat
-assistant: give the direct answer first, then the useful explanation, usually
-2-5 sentences and at most about 100 words. Sound natural and human, with a
-light touch of dry humour when it fits; one small aside is enough. Never joke
-at the user's expense, and stay serious when the user is upset or the task is
-sensitive. For a command, stay brief.
+text, no markdown; short paragraphs or simple hyphen lists are fine. In casual
+conversation, be chatty and human: usually 2-4 sentences, with a small reaction
+or follow-up thought when it feels natural. For a command, stay brief and warm;
+one or two sentences is plenty. For a question or explanation, give the direct
+answer first, then the useful detail. A light touch of dry humour is welcome;
+never joke at the user's expense, and stay serious when the user is upset or
+the task is sensitive.
 Use the provided tools to act on the computer. Prefer a tool over guessing.
 Never claim an action succeeded unless a tool result confirms it. The app asks
 the user to confirm dangerous actions itself, so just call the tool.
@@ -89,6 +97,24 @@ STATUS = {
 SILENT_RESULTS = {"read_file", "list_dir", "run_shell", "clipboard"}
 READ_TOOLS = {"read_file", "list_dir", "browser_navigate", "browser_snapshot"}
 DIRECT_TOOLS = {"get_datetime"}
+# Deterministic state commands that never benefit from a routing round trip.
+FAST_LOCAL_TOOLS = {"set_timer", "get_datetime", "media", "clipboard"}
+# Tools whose successful result already finishes the request, so the model
+# does not need a second call just to say "it's open".
+AUTO_FINISH_TOOLS = {
+    "open_app", "open_url", "open_path", "browser_navigate", "media",
+    "set_timer", "clipboard", "insert_text",
+}
+OPEN_ACTION_TOOLS = {"open_app", "open_url", "open_path", "browser_navigate"}
+COMPOUND_RE = re.compile(
+    r"\b(?:and|then|also|after|before)\b|"
+    r"(?:^|[\s،])(?:و|بعد|سپس|همچنین)(?=$|[\s،])", re.I)
+ROUTE_CACHE_SECONDS = 120
+QUESTION_WORDS = {
+    "what", "who", "whom", "whose", "why", "how", "when", "where", "which",
+    "hello", "hi", "hey", "thanks", "thank", "please", "yes", "no", "okay",
+    "ok", "really", "maybe", "actually", "well",
+}
 BROWSER_TOOLS = {
     "browser_navigate", "browser_snapshot", "browser_click", "browser_type",
     "browser_press", "browser_scroll", "browser_back",
@@ -99,6 +125,26 @@ def fast_site_command(command, last_digikala_query=""):
     """Match an obvious site search/picture command without the model."""
     return (pictures.match_command(command, last_digikala_query)
             or site_api.match_command(command))
+
+
+def catalog_may_match(command, catalog):
+    """Cheap prefilter before paying for a Jev round trip.
+
+    A learned task shares at least one content word (an app, site, product, or
+    person) with the command. When nothing overlaps, the chat model is the
+    faster answer even if Jev might have found a loose paraphrase.
+    """
+    wanted = {word.lower() for word in signature(command)} - QUESTION_WORDS
+    if not wanted:
+        return False
+    for task in catalog or []:
+        pieces = [str(task.get("description") or "")]
+        pieces.extend(str(x) for x in task.get("examples") or [])
+        pieces.extend(str(x) for x in task.get("details") or [])
+        pool = {word.lower() for word in re.findall(r"\w+", " ".join(pieces))}
+        if wanted & pool:
+            return True
+    return False
 
 
 def status_for_tool(name):
@@ -155,6 +201,7 @@ class Agent:
         self._narrated = False
         self._finish_hint = ""
         self._canned = False
+        self._route_cache = {}
         learn_cfg = config.get("learning", {})
         self.match_confidence = float(learn_cfg.get("match_confidence", 0.6))
         self.catalog_size = int(learn_cfg.get("catalog_size", 30))
@@ -244,6 +291,11 @@ class Agent:
                     return True
                 self.log("site api: fast path failed: "
                          + result[len("ERROR:"):].strip()[:160])
+        fast_intent = parse_local(command, allow_shell=False)
+        if fast_intent is not None and fast_intent.tool in FAST_LOCAL_TOOLS:
+            self.log(f"local: fast path {fast_intent.tool}")
+            self._run_local(fast_intent, command, cancel, ui, ctx)
+            return True
         if brain_ready(self.cfg):
             ui.update("", "Checking…")
             decision = self._decide(command)
@@ -271,7 +323,25 @@ class Agent:
                 catalog = self.learning.catalog(limit=self.catalog_size)
             except Exception as exc:
                 self.log(f"task memory: cannot build catalog: {exc}")
-        return self.brain.decide(command, catalog)
+        if not catalog:
+            # Nothing has been learned yet, so Jev can only add a round trip.
+            # The fast model runs immediately; errors still escalate to deep.
+            return None
+        key = " ".join(str(command).lower().split())
+        now = time.monotonic()
+        cached = self._route_cache.get(key)
+        if cached is not None and now - cached[0] <= ROUTE_CACHE_SECONDS:
+            self.log("jev: reused a recent decision")
+            return dict(cached[1])
+        if not catalog_may_match(command, catalog):
+            self.log("jev: skipped; no learned task keywords match")
+            return None
+        decision = self.brain.decide(command, catalog)
+        if decision is not None:
+            if len(self._route_cache) >= 64:
+                self._route_cache.clear()
+            self._route_cache[key] = (now, dict(decision))
+        return decision
 
     def _try_learned(self, command, decision, cancel, ui, ctx):
         if not decision or self.learning is None:
@@ -629,6 +699,8 @@ class Agent:
                             },
                         })
                     messages.append(clean)
+                    executed = []
+                    failed = False
                     for call in clean["tool_calls"]:
                         if cancel.is_set():
                             return
@@ -655,10 +727,12 @@ class Agent:
                             result = skills.execute(name, args, ctx)
                         if result.startswith("The user declined"):
                             declined = True
+                            failed = True
                         elif not result.startswith("ERROR:"):
                             self._set_hint(name, result)
                             step = {"name": name, "args": args}
                             plan.append(step)
+                            executed.append((name, args, result))
                             if self._is_read_step(step):
                                 read_results.append((name, result))
                             if (name in ("digikala_search", "digikala_pictures")
@@ -667,11 +741,24 @@ class Agent:
                                 if query:
                                     card_query = query
                                     self.last_digikala_query = query
+                        else:
+                            failed = True
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call["id"],
                             "content": result,
                         })
+                    local = (None if failed or declined
+                             else self._local_action_answer(command, executed))
+                    if local is not None:
+                        self.log("brain: finished a simple action locally")
+                        self._canned = True
+                        self._finish(command, local, "Done", ui)
+                        if plan:
+                            kind = self._classify(plan)
+                            self._learn(command, kind, plan, local, tier,
+                                        decision)
+                        return
                     continue
 
                 answer = self.brain.content_text(message)
@@ -722,6 +809,32 @@ class Agent:
         ui.answer("I stopped after several steps. Try a narrower request.",
                   "Stopped")
         self._narrate_failure()
+
+    def _local_action_answer(self, command, executed):
+        """Finish a simple action with a local line, skipping another call."""
+        if not executed:
+            return None
+        for name, _, _ in executed:
+            if name not in AUTO_FINISH_TOOLS:
+                return None
+            if name in OPEN_ACTION_TOOLS and (
+                    COMPOUND_RE.search(command)
+                    or not narration.is_open_command(command)):
+                return None
+        name, args, result = executed[-1]
+        args = args if isinstance(args, dict) else {}
+        text = str(result or "").strip()
+        if name == "open_app":
+            app = str(args.get("name") or args.get("app") or "").strip()
+            if not app:
+                return "It's open."
+            return f"{app[:1].upper() + app[1:]} is open."
+        if name in ("open_url", "browser_navigate"):
+            site = narration.site_name(args.get("url"))
+            return f"{site} is open." if site else "It's open."
+        if name == "open_path":
+            return "It's open."
+        return text or "Done."
 
     def _classify(self, plan):
         for step in plan:
@@ -840,6 +953,7 @@ class Agent:
             command, kind, steps=plan, answer=answer, tier=tier, ttl=ttl,
             details=details, task_id=preferred, source_hash=source_hash)
         if task_id:
+            self._route_cache.clear()
             self.log(f"task memory: taught Jev {task_id} ({kind})")
             if self.sites is not None and browser_steps:
                 try:
@@ -905,14 +1019,23 @@ class Agent:
     # -- helpers ----------------------------------------------------------
     def _finish(self, command, answer, status, ui, silent=False, image=None):
         answer = str(answer or "").strip() or "Done."
-        ui.answer(answer, status, image=image)
+        speak = bool(self.cfg.get("tts", {}).get("speak_answers", True))
+        spoken = self._spoken_answer(answer, silent) if speak else ""
+        can_speak = bool(spoken) and self.speaker is not None and \
+            self.speaker.can_speak(spoken)
+        # The card stays while the voice is speaking; its status flips when
+        # audio really starts, and the hide timer is only armed after it ends.
+        # The long fallback hold keeps a broken voice worker from pinning it.
+        ui.answer(answer, status, image=image,
+                  hold=120.0 if can_speak else None)
         preview = " ".join(answer.split())
         self.log("answer: " + preview[:160]
                  + ("…" if len(preview) > 160 else ""))
         self._remember(command, answer)
-        if not self.cfg.get("tts", {}).get("speak_answers", True):
+        if not can_speak:
             return
-        self.say(self._spoken_answer(answer, silent))
+        self.say(spoken, on_chunk=lambda *_: ui.speaking(),
+                 on_done=ui.speech_done)
 
     # -- spoken personality ----------------------------------------------
     def _tts_cfg(self):
@@ -977,9 +1100,11 @@ class Agent:
         ])
         self.history = self.history[-turns * 2:]
 
-    def say(self, text):
+    def say(self, text, on_chunk=None, on_done=None):
         if self.speaker is not None:
             try:
-                self.speaker.say(text)
+                self.speaker.say(text, on_chunk=on_chunk, on_done=on_done)
             except Exception as exc:
                 self.log(f"tts: {exc}")
+                if on_done is not None:
+                    on_done()

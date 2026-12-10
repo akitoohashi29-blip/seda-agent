@@ -357,6 +357,7 @@ class AgentUI:
         self.command = ""
         self.body = ""
         self.status = "Thinking…"
+        self.answer_image = None
 
     def alive(self):
         return not self.cancel.is_set()
@@ -373,17 +374,38 @@ class AgentUI:
         self.status = status
         self.popup.agent_update(self.body, status, self.max_lines)
 
-    def answer(self, text, status="Done", image=None):
+    def answer(self, text, status="Done", image=None, hold=None):
         if not self.alive():
             return
         text = str(text or "")
         self.body = text
         self.status = status
-        base = float(self.cfg.get("ui", {}).get("answer_hold_seconds", 9.0))
-        hold = max(4.0, min(24.0, base + len(text) / 100.0))
-        if status in ("Failed", "Brain error"):
-            hold = max(hold, 8.0)
+        self.answer_image = image
+        if hold is None:
+            base = float(self.cfg.get("ui", {}).get(
+                "answer_hold_seconds", 9.0))
+            hold = max(4.0, min(24.0, base + len(text) / 100.0))
+            if status in ("Failed", "Brain error"):
+                hold = max(hold, 8.0)
         self.popup.agent_finish(text, status, hold, self.max_lines, image)
+
+    def speaking(self):
+        """Called when the answer audio actually reaches the speakers."""
+        if not self.alive():
+            return
+        self.popup.agent_update(self.body, "Speaking…", self.max_lines)
+
+    def speech_done(self, grace=None):
+        """Hold the card briefly after the voice finishes, then let it go."""
+        if not self.alive():
+            return
+        if grace is None:
+            grace = float(self.cfg.get("ui", {}).get(
+                "answer_hold_seconds", 9.0))
+            grace = max(1.6, min(4.0, grace * 0.3))
+        self.status = "Done"
+        self.popup.agent_finish(self.body, "Done", grace, self.max_lines,
+                                self.answer_image)
 
     def confirm(self, prompt, detail):
         if not self.alive():
