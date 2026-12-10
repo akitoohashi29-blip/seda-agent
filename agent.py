@@ -296,6 +296,13 @@ class Agent:
             self.log(f"local: fast path {fast_intent.tool}")
             self._run_local(fast_intent, command, cancel, ui, ctx)
             return True
+        if (fast_intent is not None and fast_intent.tool == "open_app"
+                and skills.known_app(fast_intent.args.get("name"))):
+            # A named app from the built-in list is unambiguous, so launch it
+            # now instead of paying for a routing and chat round trip.
+            self.log("local: fast path open_app")
+            self._run_local(fast_intent, command, cancel, ui, ctx)
+            return True
         if brain_ready(self.cfg):
             ui.update("", "Checking…")
             decision = self._decide(command)

@@ -154,6 +154,22 @@ class AgentNarrationTests(unittest.TestCase):
         self.assertEqual(worker.brain.chat.call_count, 1)
         self.assertEqual(ui.answers[-1][0], "Notepad is open.")
 
+    def test_known_app_opens_without_any_model_call(self):
+        speaker = FakeSpeaker()
+        ui = FakeUI()
+        worker = self._agent(speaker)
+        worker.brain.chat = mock.Mock()
+        worker.brain.decide = mock.Mock()
+        with mock.patch.object(
+                agent.skills, "execute",
+                return_value="Asked Windows to open notepad.") as execute:
+            worker.handle("open notepad", threading.Event(), ui, force=True)
+
+        self.assertEqual(execute.call_args[0][0], "open_app")
+        worker.brain.decide.assert_not_called()
+        worker.brain.chat.assert_not_called()
+        self.assertEqual(ui.answers[-1][1], "Done")
+
     def test_long_conversational_answer_is_spoken_in_full(self):
         speaker = FakeSpeaker()
         worker = self._agent(speaker)

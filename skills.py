@@ -122,6 +122,12 @@ def _clean_app_name(name):
     return value
 
 
+def known_app(name):
+    """True when the name maps to one of the built-in app aliases."""
+    target = _clean_app_name(name)
+    return bool(target) and target in frozenset(APP_ALIASES.values())
+
+
 def open_app(ctx, name):
     target = _clean_app_name(name)
     if not target:

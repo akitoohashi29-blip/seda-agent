@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agent  # noqa: E402
 import site_api  # noqa: E402
+import skills  # noqa: E402
 
 
 class FastPathTests(unittest.TestCase):
@@ -48,6 +49,16 @@ class FastPathTests(unittest.TestCase):
         self.assertIsNone(agent.fast_site_command("یوتیوب رو باز کن"))
         self.assertIsNone(agent.fast_site_command("عکس دیجی‌کالا رو باز کن"))
         self.assertIsNone(agent.fast_site_command("buy S22 Ultra from Digikala"))
+
+    def test_known_apps_are_recognized_for_the_local_open_path(self):
+        from intent import parse_local
+
+        intent = parse_local("open notepad", allow_shell=False)
+        self.assertEqual(intent.tool, "open_app")
+        self.assertTrue(skills.known_app(intent.args["name"]))
+        self.assertTrue(skills.known_app("ماشین حساب"))
+        self.assertFalse(skills.known_app("youtube"))
+        self.assertFalse(skills.known_app("my random app"))
 
     def test_jev_prefilter_skips_commands_without_task_keywords(self):
         catalog = [{

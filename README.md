@@ -203,12 +203,12 @@ handled without a chat-model planning loop.
 
 Several shortcuts keep short commands quick. With an empty task catalog Jev is
 skipped entirely, and commands whose keywords match no learned task go straight
-to the fast chat model instead of paying for a routing call. Deterministic state
-commands such as timers, the clock, media keys, and the clipboard run on the
-local parser. Jev decisions are cached for two minutes, so repeating the same
-request is cheap. When a simple tool already finishes the job — opening an app
-or a page, moving media, setting a timer — Seda answers locally instead of
-spending another model call on “it’s open.”
+to the fast chat model instead of paying for a routing call. Named apps from the
+built-in list, timers, the clock, media keys, and the clipboard run on the local
+parser before any model call. Jev decisions are cached for two minutes, so
+repeating the same request is cheap. When a simple tool already finishes the job
+— opening an app or a page, moving media, setting a timer — Seda answers locally
+instead of spending another model call on “it’s open.”
 
 ```json
 {
