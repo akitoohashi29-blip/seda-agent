@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -63,6 +66,35 @@ class VoiceTests(unittest.TestCase):
         chunks = tts.speech_chunks(text, 80)
         self.assertTrue(all(len(chunk) <= 80 for chunk in chunks))
         self.assertEqual(" ".join(chunks), " ".join(text.split()))
+
+    def test_play_chunks_keeps_order_and_cleans_up(self):
+        speaker = object.__new__(tts.Speaker)
+        speaker._stop = threading.Event()
+        speaker.log = lambda *_: None
+        played = []
+        made = []
+
+        def play(path):
+            played.append(Path(path).read_text(encoding="utf-8"))
+
+        def synth(chunk):
+            fd, path = tempfile.mkstemp(prefix="seda-test-", suffix=".wav")
+            os.close(fd)
+            Path(path).write_text(chunk, encoding="utf-8")
+            made.append(path)
+            return path
+
+        speaker._play_file = play
+        text = ("The first sentence is reasonably long now. "
+                "The second sentence is equally long as well. "
+                "The third sentence closes the little test.")
+        expected = tts.speech_chunks(text, 80)
+        self.assertGreater(len(expected), 1)
+        speaker._play_chunks(text, 80, synth)
+
+        self.assertEqual(played, expected)
+        self.assertTrue(made)
+        self.assertTrue(all(not Path(path).exists() for path in made))
 
 
 if __name__ == "__main__":

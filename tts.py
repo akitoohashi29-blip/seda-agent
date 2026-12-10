@@ -394,10 +394,9 @@ class Speaker:
         speed = kokoro_speed(self.cfg)
         lang = str(self.cfg.get("kokoro_lang") or "en-gb")
         volume = self._volume()
-        limit = int(self.cfg.get("kokoro_chunk_chars", 240))
-        for chunk in speech_chunks(text, limit):
-            if self._stop.is_set():
-                return
+        limit = int(self.cfg.get("kokoro_chunk_chars", 180))
+
+        def synth(chunk):
             started = time.monotonic()
             samples, rate = self._kokoro.create(
                 chunk, voice=name, speed=speed, lang=lang)
@@ -406,7 +405,9 @@ class Speaker:
                                   volume, -1.0, 1.0)
             self.log(f"tts: kokoro {name} "
                      f"({time.monotonic() - started:.1f}s)")
-            self._play_samples(samples, rate)
+            return self._write_wav(samples, rate)
+
+        self._play_chunks(text, limit, synth)
 
     def _speak_piper(self, text, choice):
         name, model = choice
@@ -420,21 +421,76 @@ class Speaker:
                 self.cfg.get("piper_sentence_silence", 0.18)),
         )
         limit = int(self.cfg.get("piper_chunk_chars", 320))
-        for chunk in speech_chunks(text, limit):
-            if self._stop.is_set():
-                return
+
+        def synth(chunk):
             fd, path = tempfile.mkstemp(prefix="seda-tts-", suffix=".wav")
             os.close(fd)
             try:
                 with wave.open(path, "wb") as wav:
                     voice.synthesize_wav(chunk, wav, syn_config=syn)
                 self.log(f"tts: piper {name}")
-                self._play_file(path)
-            finally:
+                return path
+            except Exception:
+                self._remove(path)
+                raise
+
+        self._play_chunks(text, limit, synth)
+
+    def _play_chunks(self, text, limit, synth):
+        """Synthesize the next chunk while the current one is playing."""
+        chunks = speech_chunks(text, limit)
+        if not chunks:
+            return
+        upcoming = synth(chunks[0])
+        try:
+            for index in range(len(chunks)):
+                if self._stop.is_set():
+                    return
+                current = upcoming
+                upcoming = None
+                player = threading.Thread(target=self._play_file,
+                                          args=(current,), daemon=True)
+                player.start()
+                failed = False
                 try:
-                    os.remove(path)
-                except OSError:
-                    pass
+                    if index + 1 < len(chunks):
+                        upcoming = synth(chunks[index + 1])
+                except Exception as exc:
+                    failed = True
+                    self.log(f"tts: could not prepare the next sentence: {exc}")
+                finally:
+                    player.join()
+                    self._remove(current)
+                if failed or self._stop.is_set():
+                    return
+        finally:
+            if upcoming:
+                self._remove(upcoming)
+
+    def _write_wav(self, samples, rate):
+        import numpy as np
+
+        pcm = np.clip(np.asarray(samples, dtype=np.float32) * 32767.0,
+                      -32768, 32767).astype(np.int16)
+        fd, path = tempfile.mkstemp(prefix="seda-tts-", suffix=".wav")
+        os.close(fd)
+        try:
+            with wave.open(path, "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(int(rate))
+                wav.writeframes(pcm.tobytes())
+        except Exception:
+            self._remove(path)
+            raise
+        return path
+
+    @staticmethod
+    def _remove(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
     def _speak_edge(self, text):
         import asyncio
@@ -470,27 +526,11 @@ class Speaker:
             samples = samples * volume
         self.log(f"tts: edge {voice} "
                  f"({time.monotonic() - started:.1f}s)")
-        self._play_samples(samples, rate_hz)
-
-    def _play_samples(self, samples, rate):
-        import numpy as np
-
-        pcm = np.clip(np.asarray(samples, dtype=np.float32) * 32767.0,
-                      -32768, 32767).astype(np.int16)
-        fd, path = tempfile.mkstemp(prefix="seda-tts-", suffix=".wav")
-        os.close(fd)
+        path = self._write_wav(samples, rate_hz)
         try:
-            with wave.open(path, "wb") as wav:
-                wav.setnchannels(1)
-                wav.setsampwidth(2)
-                wav.setframerate(int(rate))
-                wav.writeframes(pcm.tobytes())
             self._play_file(path)
         finally:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+            self._remove(path)
 
     def _play_file(self, path):
         if self._stop.is_set():

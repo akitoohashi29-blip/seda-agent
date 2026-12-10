@@ -558,7 +558,7 @@ output, and a read-only allow-list for commands that do not need confirmation.
 | `tts.kokoro_voice` | `bm_fable` | Warm British male voice |
 | `tts.kokoro_speed` | `0.95` | Slightly slower, warmer delivery |
 | `tts.kokoro_lang` | `en-gb` | Kokoro language (matches Fable) |
-| `tts.kokoro_chunk_chars` | `240` | Smaller chunks start speaking sooner |
+| `tts.kokoro_chunk_chars` | `180` | Smaller chunks start speaking sooner |
 | `tts.piper_dir` | `models/piper` | Local Piper voice models |
 | `tts.piper_voice_en` | `en_US-joe-medium` | English backup voice |
 | `tts.piper_voice_fa` | `fa_IR-amir-medium` | Male Persian voice |

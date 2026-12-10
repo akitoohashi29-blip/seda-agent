@@ -87,7 +87,7 @@ DEFAULTS = {
         "kokoro_voice": "bm_fable",  # warm British male storyteller
         "kokoro_speed": 0.95,  # slightly slower and warmer
         "kokoro_lang": "en-gb",
-        "kokoro_chunk_chars": 240,
+        "kokoro_chunk_chars": 180,
         "piper_dir": "models/piper",
         "piper_voice_en": "en_US-joe-medium",
         "piper_voice_fa": "fa_IR-amir-medium",

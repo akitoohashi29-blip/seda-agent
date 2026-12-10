@@ -83,7 +83,7 @@
     "kokoro_voice": "bm_fable",
     "kokoro_speed": 0.95,
     "kokoro_lang": "en-gb",
-    "kokoro_chunk_chars": 240,
+    "kokoro_chunk_chars": 180,
     "piper_dir": "models/piper",
     "piper_voice_en": "en_US-joe-medium",
     "piper_voice_fa": "fa_IR-amir-medium",
