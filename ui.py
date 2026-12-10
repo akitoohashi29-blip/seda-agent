@@ -1311,6 +1311,11 @@ class GlassPopup:
         self._push(self.renderer.compose(
             self.base, self.layout, self.layout.w, self.layout.h,
             state_name, 0.0, self.agent_mode))
+        # Re-enter the topmost band on every show. Some apps (and another
+        # topmost window) can otherwise end up above the hidden pill.
+        user32.SetWindowPos(
+            self._hwnd, wt.HWND(-1), 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
         user32.ShowWindow(self._hwnd, SW_SHOWNOACTIVATE)
         self.mode = "opening"
         self._anim = ("open", now, 0.28)
