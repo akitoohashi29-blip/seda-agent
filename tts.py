@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Text-to-speech with local neural voices and graceful fallbacks.
 
-English answers use Kokoro, a natural-sounding local neural voice. Persian
-answers use Piper's local Persian model. If a local model is unavailable or
-fails, an online Edge neural voice is tried, then the old Windows SAPI voices.
-Everything except the online fallback works offline and needs no API key.
+English answers use Kokoro, a natural-sounding local British male voice.
+Persian answers use Edge's Iranian Persian voice (online), with Piper's local
+Persian model as the offline fallback. Windows SAPI is the last resort.
 """
 
 from __future__ import annotations
@@ -121,6 +120,12 @@ def piper_voice_for(text, cfg):
     return str(cfg.get(key) or default).strip() or default
 
 
+def persian_engine(cfg):
+    """Return 'edge' for the online Iranian voice or 'local' for Piper."""
+    value = str((cfg or {}).get("persian_engine") or "local").strip().lower()
+    return "edge" if value in ("edge", "online") else "local"
+
+
 def piper_speed(cfg):
     """Map the SAPI-style rate setting onto Piper's length scale."""
     try:
@@ -172,6 +177,7 @@ class Speaker:
         self._stop = threading.Event()
         self._warned_fa = False
         self._warned_edge = False
+        self._edge_retry_at = 0.0
 
         self._piper = None
         self._piper_voices = {}
@@ -199,6 +205,20 @@ class Speaker:
 
     def _provider_allowed(self, name):
         return self.engine == "auto" or self.engine == name
+
+    def _edge_ready(self):
+        return self._provider_allowed("edge") and self.edge_enabled and \
+            time.monotonic() >= self._edge_retry_at
+
+    def _edge_failed(self, exc):
+        try:
+            wait = float(self.cfg.get("edge_retry_seconds", 120) or 120)
+        except (TypeError, ValueError):
+            wait = 120.0
+        self._edge_retry_at = time.monotonic() + max(10.0, wait)
+        if not self._warned_edge:
+            self._warned_edge = True
+            self.log(f"tts: online voice unavailable: {exc}")
 
     def _kokoro_configured(self):
         return self._provider_allowed("kokoro") and \
@@ -306,13 +326,20 @@ class Speaker:
         if not self.enabled:
             return "off"
         parts = []
+        fa_edge = persian_engine(self.cfg) == "edge" and \
+            self._provider_allowed("edge") and self.edge_enabled
         if self._kokoro_configured():
             parts.append(f"kokoro {kokoro_voice(self.cfg)}")
+        if fa_edge:
+            voice = self.cfg.get("edge_voice_fa") or "fa-IR-FaridNeural"
+            parts.append(f"edge {voice} (Persian)")
         if self._piper_ready:
             en = self.cfg.get("piper_voice_en") or "en_US-joe-medium"
             fa = self.cfg.get("piper_voice_fa") or "fa_IR-amir-medium"
-            parts.append(f"piper {en} / {fa}")
-        if self._provider_allowed("edge") and self.edge_enabled:
+            suffix = " (fallback)" if fa_edge else ""
+            parts.append(f"piper {en} / {fa}{suffix}")
+        if self._provider_allowed("edge") and self.edge_enabled and \
+                not fa_edge:
             parts.append("edge fallback")
         if self.voices:
             parts.append(f"sapi {self.voice or 'default'}")
@@ -322,14 +349,17 @@ class Speaker:
     def can_speak(self, text):
         if not self.enabled:
             return False
-        if not is_rtl(text) and self._kokoro_configured() and \
+        rtl = is_rtl(text)
+        if not rtl and self._kokoro_configured() and \
                 not self._kokoro_failed:
+            return True
+        if rtl and persian_engine(self.cfg) == "edge" and self._edge_ready():
             return True
         if self._piper_for(text) is not None:
             return True
-        if self._provider_allowed("edge") and self.edge_enabled:
+        if self._edge_ready():
             return True
-        if is_rtl(text):
+        if rtl:
             return self.has_persian_voice()
         return bool(self.voices)
 
@@ -367,7 +397,15 @@ class Speaker:
         if self._stop.is_set():
             return
 
-        if not is_rtl(text) and self._kokoro_configured() and \
+        rtl = is_rtl(text)
+        if rtl and persian_engine(self.cfg) == "edge" and self._edge_ready():
+            try:
+                self._speak_edge(text)
+                return
+            except Exception as exc:
+                self._edge_failed(exc)
+
+        if not rtl and self._kokoro_configured() and \
                 not self._kokoro_failed:
             try:
                 self._speak_kokoro(text)
@@ -383,16 +421,14 @@ class Speaker:
             except Exception as exc:
                 self.log(f"tts: Piper failed: {exc}; trying a fallback")
 
-        if self._provider_allowed("edge") and self.edge_enabled:
+        if self._edge_ready():
             try:
                 self._speak_edge(text)
                 return
             except Exception as exc:
-                if not self._warned_edge:
-                    self._warned_edge = True
-                    self.log(f"tts: online voice unavailable: {exc}")
+                self._edge_failed(exc)
 
-        if is_rtl(text):
+        if rtl:
             if self.has_persian_voice():
                 self._speak_sapi(text)
             elif not self._warned_fa:

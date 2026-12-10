@@ -33,6 +33,68 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(tts.piper_voice_for("سلام", {}),
                          "fa_IR-amir-medium")
 
+    def test_persian_engine_defaults_to_local(self):
+        self.assertEqual(tts.persian_engine({}), "local")
+        self.assertEqual(
+            tts.persian_engine({"persian_engine": "edge"}), "edge")
+        self.assertEqual(
+            tts.persian_engine({"persian_engine": "piper"}), "local")
+        self.assertEqual(
+            tts.persian_engine({"persian_engine": "nonsense"}), "local")
+
+    def _speaker(self, **cfg):
+        speaker = object.__new__(tts.Speaker)
+        speaker.cfg = {"persian_engine": "edge", **cfg}
+        speaker.engine = "auto"
+        speaker.edge_enabled = True
+        speaker._edge_retry_at = 0.0
+        speaker._warned_edge = False
+        speaker._warned_fa = False
+        speaker._stop = threading.Event()
+        speaker.voices = []
+        speaker.log = lambda *_: None
+        speaker._kokoro_configured = lambda: False
+        speaker._kokoro_failed = True
+        speaker.has_persian_voice = lambda: False
+        speaker._piper_for = lambda text: ("fa_IR-amir-medium", "model")
+        return speaker
+
+    def test_persian_tries_edge_before_local_piper(self):
+        speaker = self._speaker()
+        calls = []
+        speaker._speak_edge = lambda text: calls.append(("edge", text))
+        speaker._speak_piper = lambda text, choice: calls.append(
+            ("piper", text))
+        speaker._speak_sapi = lambda text: calls.append(("sapi", text))
+
+        speaker._speak("سلام، قربان.")
+        self.assertEqual(calls, [("edge", "سلام، قربان.")])
+
+    def test_persian_falls_back_to_piper_when_edge_fails(self):
+        speaker = self._speaker()
+        calls = []
+
+        def fail(text):
+            raise RuntimeError("offline")
+
+        speaker._speak_edge = fail
+        speaker._speak_piper = lambda text, choice: calls.append(
+            ("piper", text))
+        speaker._speak_sapi = lambda text: calls.append(("sapi", text))
+
+        speaker._speak("سلام، قربان.")
+        self.assertEqual(calls, [("piper", "سلام، قربان.")])
+
+    def test_local_persian_engine_skips_edge_first(self):
+        speaker = self._speaker(persian_engine="local")
+        calls = []
+        speaker._speak_edge = lambda text: calls.append(("edge", text))
+        speaker._speak_piper = lambda text, choice: calls.append(
+            ("piper", text))
+
+        speaker._speak("سلام، قربان.")
+        self.assertEqual(calls, [("piper", "سلام، قربان.")])
+
     def test_dominant_script_chooses_the_voice(self):
         self.assertFalse(tts.is_rtl(
             "I'm searching Digikala for اس ۲۵ اولترا, sir."))

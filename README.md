@@ -42,9 +42,9 @@ habit.
 - **Local speech models** — the bundled tinyasr engine is offline and streams
   English + Persian text as you speak. An optional Whisper model is available
   for higher accuracy; it also runs entirely on the machine.
-- **Human-like local voice** — answers are spoken by the offline Kokoro neural
-  engine with a warm British male voice, a local Piper Persian voice, and an
-  online neural fallback only if the local engines fail. No API key.
+- **Human-like voice** — English answers use the offline Kokoro neural engine
+  with a warm British male voice. Persian uses offline Piper, or Edge's Iranian
+  Persian voice when `tts.persian_engine` is set to `edge`. No API key.
 - **Confirmation card** — shell commands, file writes, insertions, and sharing
   a file with a cloud model wait for **Enter** to approve or **Esc** to cancel.
 - **Still focus-safe** — the pill uses a no-activate window, so the app you are
@@ -552,7 +552,7 @@ output, and a read-only allow-list for commands that do not need confirmation.
 | `site_api.insecure_ssl` | `false` | Skip TLS verification (avoid) |
 | `site_api.user_agent` | empty | Override the built-in browser User-Agent |
 | `tts.enabled` | `true` | Enable spoken answers |
-| `tts.engine` | `auto` | `auto` chains local voices, then online, then SAPI; or force `kokoro` / `piper` / `edge` / `sapi` |
+| `tts.engine` | `auto` | `auto` picks the best voice per language; or force `kokoro` / `piper` / `edge` / `sapi` |
 | `tts.voice` | auto | SAPI last-resort voice; auto picks a male voice |
 | `tts.kokoro_dir` | `models/kokoro` | Kokoro model folder |
 | `tts.kokoro_voice` | `bm_fable` | Warm British male voice |
@@ -561,16 +561,18 @@ output, and a read-only allow-list for commands that do not need confirmation.
 | `tts.kokoro_chunk_chars` | `180` | Smaller chunks start speaking sooner |
 | `tts.piper_dir` | `models/piper` | Local Piper voice models |
 | `tts.piper_voice_en` | `en_US-joe-medium` | English backup voice |
-| `tts.piper_voice_fa` | `fa_IR-amir-medium` | Male Persian voice |
+| `tts.piper_voice_fa` | `fa_IR-amir-medium` | Local Persian fallback voice |
+| `tts.persian_engine` | `local` | `local` for offline Piper; `edge` for the online Iranian voice |
 | `tts.piper_length_scale` | `1.06` | Slightly slower, warmer delivery |
 | `tts.piper_noise_scale` | `0.6` | Voice variation |
 | `tts.piper_noise_w` | `0.7` | Rhythm variation |
 | `tts.piper_sentence_silence` | `0.18` | Natural pause between sentences |
 | `tts.piper_chunk_chars` | `320` | Piper playback chunk size |
-| `tts.edge_enabled` | `true` | Online neural fallback when local voices fail |
+| `tts.edge_enabled` | `true` | Online neural voice; used when `persian_engine` is `edge` |
 | `tts.edge_voice_en` | `en-GB-RyanNeural` | Online English fallback voice |
-| `tts.edge_voice_fa` | `fa-IR-FaridNeural` | Online Persian fallback voice |
-| `tts.edge_timeout` | `8` | Seconds before the online fallback gives up |
+| `tts.edge_voice_fa` | `fa-IR-FaridNeural` | Iranian Persian voice |
+| `tts.edge_timeout` | `8` | Seconds before the online voice gives up |
+| `tts.edge_retry_seconds` | `120` | Cooldown before retrying a failed online voice |
 | `tts.rate` | `0` | SAPI rate; also tweaks Piper speed, roughly -10…10 |
 | `tts.volume` | `100` | 0…100 |
 | `tts.max_chars` | `700` | Longer answers are trimmed for speech |
@@ -600,10 +602,17 @@ output, and a read-only allow-list for commands that do not need confirmation.
 
 ## Text-to-speech
 
-TTS prefers local neural voices. English uses
+TTS picks a voice per language. English uses
 [Kokoro](https://github.com/thewh1teagle/kokoro-onnx) with `bm_fable`, a warm
-British male storyteller; Persian uses Piper's `fa_IR-amir-medium`. Answers keep
-their normal text, with a light, dry humour style set in the agent prompt.
+British male storyteller. Persian uses local Piper `fa_IR-amir-medium` by
+default and stays fully offline. Set `tts.persian_engine` to `edge` to use
+Edge's Iranian Persian neural voice, `fa-IR-FaridNeural` (Farid), for every
+Persian sentence; local Piper then takes over when the network or that voice
+fails, followed by Windows SAPI. Answers keep their normal text, with a light,
+dry humour style set in the agent prompt.
+
+The online voice is retried after `tts.edge_retry_seconds` (120 by default), so
+a brief network outage falls back to Piper without waiting on every sentence.
 
 Seda also narrates what it is doing in short spoken lines: “I'm searching
 Digikala for the S25 Ultra, sir,” then “Here's the price, sir. The details are
@@ -627,14 +636,20 @@ Invoke-WebRequest -Uri "https://github.com/thewh1teagle/kokoro-onnx/releases/dow
 .venv\Scripts\python -m piper_tts.download_voices --data-dir models\piper en_US-joe-medium fa_IR-amir-medium
 ```
 
-Both engines run on the CPU and need no network after the models are
-downloaded. `tts.engine` defaults to `auto`: it tries Kokoro for English and
-Piper for Persian, then the online Edge neural voice if a local engine fails,
-then the installed Windows SAPI voices. Set `tts.engine` to `kokoro`, `piper`,
-`edge`, or `sapi` to narrow the chain to that backend, or pin a SAPI voice with
-`tts.voice`.
+Other Iranian Persian Piper voices such as `fa_IR-ganji-medium`,
+`fa_IR-ganji_adabi-medium`, or `fa_IR-gyro-medium` can be downloaded the same
+way and selected with `tts.piper_voice_fa`.
+
+English runs fully locally on the CPU after the Kokoro download; Persian is
+fully local by default too. With `tts.persian_engine` set to `edge`, Persian
+uses the online Edge voice and needs a network connection, with local Piper as
+the offline fallback. `tts.engine` defaults to `auto`: Kokoro for English, the
+selected Persian engine, then the local Piper voices, then the installed
+Windows SAPI voices. Set `tts.engine` to `kokoro`, `piper`, `edge`, or `sapi` to
+narrow the chain to that backend, or pin a SAPI voice with `tts.voice`.
 If no Persian voice is available at all, the answer is shown without speech.
-Kokoro does not have a Persian voice, so Persian stays on Piper locally.
+Kokoro has no Persian voice. Persian stays on Piper by default; set
+`tts.persian_engine` to `edge` to use the online Farid voice instead.
 
 ## Local speech-to-text (Whisper)
 
@@ -709,8 +724,8 @@ argument `seda.py` (working directory: this folder) in
   another pair.
 - **No answer sound** — check `tts.enabled` and the Windows volume; run
   `--selftest`. If the log says the Kokoro model is missing, download it with the
-  commands in [Text-to-speech](#text-to-speech). Persian needs the Persian Piper
-  model; without it, the online fallback is used when available.
+  commands in [Text-to-speech](#text-to-speech). Persian uses local Piper by
+  default; set `tts.persian_engine` to `edge` for the online Farid voice.
 - **"No brain" card** — free-form requests need `brain.provider` plus a key or
   a local Ollama server. Local commands still work.
 - **Brain errors** — run `--check-brain`; the card shows the HTTP error, and

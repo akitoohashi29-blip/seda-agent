@@ -91,6 +91,7 @@ DEFAULTS = {
         "piper_dir": "models/piper",
         "piper_voice_en": "en_US-joe-medium",
         "piper_voice_fa": "fa_IR-amir-medium",
+        "persian_engine": "local",  # local = offline Piper; edge = online Iranian
         "piper_length_scale": 1.06,  # above 1 is slower and warmer
         "piper_noise_scale": 0.6,
         "piper_noise_w": 0.7,
@@ -102,6 +103,7 @@ DEFAULTS = {
         "edge_rate": "-5%",
         "edge_pitch": "-1Hz",
         "edge_timeout": 8,
+        "edge_retry_seconds": 120,  # wait before retrying a failed online voice
         "rate": 0,  # SAPI rate, or a speed tweak for Piper
         "volume": 100,
         "max_chars": 700,
