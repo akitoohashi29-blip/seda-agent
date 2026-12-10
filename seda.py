@@ -743,7 +743,7 @@ def run_selftest():
     shutil.rmtree(root, ignore_errors=True)
     if speaker is not None and speaker.enabled:
         speaker.say("Siri self test finished.")
-        time.sleep(2.5)
+        time.sleep(9)
     print("SELFTEST", "PASS" if all(results) else "FAIL")
     return all(results)
 
