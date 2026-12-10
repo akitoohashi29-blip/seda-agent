@@ -101,7 +101,9 @@
     "rate": 0,
     "volume": 100,
     "max_chars": 700,
-    "speak_answers": true
+    "speak_answers": true,
+    "narrate_actions": true,
+    "address_as": "sir"
   },
 
   "stt": {

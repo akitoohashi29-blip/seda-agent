@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import narration
 import pictures
 import site_api
 import skills
@@ -33,6 +34,9 @@ from task_memory import TaskMemory, signature
 
 SYSTEM_PROMPT = """You are Siri, a warm, quietly witty male assistant running locally on Windows.
 The user speaks English or Persian; reply in the language they used.
+Call the user "sir" in English, or "قربان" in Persian, now and then — naturally,
+not in every sentence. You are a companion as well as an assistant, so brief,
+human reactions are welcome.
 Your answer is shown in a small floating card and may be spoken aloud. Use plain
 text, no markdown; short paragraphs or simple hyphen lists are fine. For a
 question, explanation, or conversation, answer like a knowledgeable chat
@@ -146,6 +150,11 @@ class Agent:
         self.history = []
         self.last_digikala_query = ""
         self.cloud = is_cloud(config)
+        self._command = ""
+        self._rtl = False
+        self._narrated = False
+        self._finish_hint = ""
+        self._canned = False
         learn_cfg = config.get("learning", {})
         self.match_confidence = float(learn_cfg.get("match_confidence", 0.6))
         self.catalog_size = int(learn_cfg.get("catalog_size", 30))
@@ -199,11 +208,18 @@ class Agent:
             ui.answer("Yes? Say a command after my name.", "Ready")
             return True
 
+        self._command = command
+        self._rtl = narration.is_rtl(command)
+        self._narrated = False
+        self._finish_hint = ""
+        self._canned = False
+
         ctx = self._context(ui)
         if self.cfg.get("site_api", {}).get("enabled", True):
             fast = fast_site_command(command, self.last_digikala_query)
             if fast is not None:
                 tool, args = fast
+                self._narrate_action(tool, args)
                 ui.update("", status_for_tool(tool))
                 try:
                     result = skills.execute(tool, args, ctx)
@@ -214,6 +230,8 @@ class Agent:
                     return True
                 if not result.startswith("ERROR:"):
                     self.log(f"site api: fast path {tool}")
+                    self._set_hint(tool, result)
+                    self._canned = True
                     image = None
                     if tool == "digikala_search":
                         query = str(args.get("query") or "").strip()
@@ -292,6 +310,10 @@ class Agent:
             self.learning.forget(task["id"])
             return False
 
+        first = steps[0] or {}
+        self._narrate_action(str(first.get("name") or ""),
+                             first.get("args") or {})
+
         if kind == "read":
             return self._run_read_task(task, command, cancel, ui, ctx)
 
@@ -314,6 +336,8 @@ class Agent:
                 query = str(args.get("query") or "").strip()
                 if query:
                     card_query = query
+            if not result.startswith(("ERROR:", "The user declined")):
+                self._set_hint(name, result)
             if result.startswith("The user declined"):
                 declined = True
                 error = result
@@ -328,15 +352,20 @@ class Agent:
         if error is not None:
             self.learning.forget(task["id"])
             ui.answer(error[len("ERROR:"):].strip(), "Failed")
+            self._narrate_failure()
             return True
 
         answer = str(task.get("answer") or "").strip()
+        canned = False
         if len(results) == 1 and results[0][1] \
                 and not results[0][1].startswith("ERROR:") \
                 and len(results[0][1]) <= 600:
             answer = results[0][1]
+            canned = True
         elif not answer and results and len(results[-1][1]) <= 600:
             answer = results[-1][1]
+            canned = True
+        self._canned = canned
         silent = bool(results) and results[-1][0] in SILENT_RESULTS
         image = pictures.card_image(card_query, ctx) if card_query else None
         self._finish(command, answer or "Done.", "Done", ui, silent=silent,
@@ -351,6 +380,11 @@ class Agent:
         unchanged; otherwise the full LLM loop redoes the task.
         """
         steps = task.get("steps") or []
+        names = [str(step.get("name") or "") for step in steps]
+        open_only = bool(names) and all(
+            name in ("browser_navigate", "open_app", "open_url", "open_path")
+            for name in names)
+        self._canned = open_only and narration.is_open_command(command)
         deferred = [step for step in steps if self._is_destructive_step(step)]
         results = []
         read_results = []
@@ -372,6 +406,8 @@ class Agent:
             results.append((name, result))
             if self._is_read_step(step):
                 read_results.append((name, result))
+            if not result.startswith(("ERROR:", "The user declined")):
+                self._set_hint(name, result)
             if not result.startswith("ERROR:") and name == "digikala_search":
                 query = str(args.get("query") or "").strip()
                 if query:
@@ -465,18 +501,21 @@ class Agent:
             return
         ok = not result.startswith("ERROR:")
         declined = result.startswith("The user declined")
+        if ok and not declined:
+            self._set_hint(intent.tool, result)
+            self._canned = True
         self._remember(command, result)
         if declined:
             status = "Cancelled"
         else:
             status = "Done" if ok else "Failed"
         ui.answer(result[len("ERROR:"):].strip() if not ok else result, status)
+        if not ok and not declined:
+            self._narrate_failure()
         if ok and not declined and \
                 self.cfg.get("tts", {}).get("speak_answers", True):
-            if intent.tool in SILENT_RESULTS or len(result) > 200:
-                self.say("Done. The result is on the screen.")
-            else:
-                self.say(result)
+            silent = (intent.tool in SILENT_RESULTS or len(result) > 200)
+            self.say(self._spoken_answer(result, silent))
 
     # -- brain (new tasks) ------------------------------------------------
     def _tool_specs(self):
@@ -564,6 +603,7 @@ class Agent:
                     if "401" in str(exc) or "403" in str(exc):
                         hint = " Check the API key in config.json."
                     ui.answer(str(exc) + hint, "Brain error")
+                    self._narrate_failure()
                     return
 
                 calls = message.get("tool_calls") or []
@@ -606,6 +646,8 @@ class Agent:
                             args = json.loads(raw_args) if raw_args else {}
                         except json.JSONDecodeError:
                             args = None
+                        self._narrate_action(name, args if isinstance(args, dict)
+                                             else {})
                         ui.update("", status_for_tool(name))
                         if args is None:
                             result = "ERROR: the arguments were not valid JSON."
@@ -614,6 +656,7 @@ class Agent:
                         if result.startswith("The user declined"):
                             declined = True
                         elif not result.startswith("ERROR:"):
+                            self._set_hint(name, result)
                             step = {"name": name, "args": args}
                             plan.append(step)
                             if self._is_read_step(step):
@@ -644,6 +687,12 @@ class Agent:
                     answer = "Done."
                 if cancel.is_set():
                     return
+                self._canned = (
+                    len(plan) == 1
+                    and str(plan[0].get("name") or "") in
+                    ("browser_navigate", "open_app", "open_url", "open_path")
+                    and narration.is_open_command(command)
+                )
                 image = (pictures.card_image(card_query, ctx)
                          if card_query else None)
                 self._finish(command, answer, "Done", ui, image=image)
@@ -672,6 +721,7 @@ class Agent:
 
         ui.answer("I stopped after several steps. Try a narrower request.",
                   "Stopped")
+        self._narrate_failure()
 
     def _classify(self, plan):
         for step in plan:
@@ -862,10 +912,62 @@ class Agent:
         self._remember(command, answer)
         if not self.cfg.get("tts", {}).get("speak_answers", True):
             return
-        if silent or len(answer) > 200:
-            self.say("Done. The result is on the screen.")
-        else:
-            self.say(answer)
+        self.say(self._spoken_answer(answer, silent))
+
+    # -- spoken personality ----------------------------------------------
+    def _tts_cfg(self):
+        return self.cfg.get("tts", {})
+
+    def _narration_on(self):
+        tts = self._tts_cfg()
+        return bool(tts.get("speak_answers", True)) and \
+            bool(tts.get("narrate_actions", True))
+
+    def _narrate(self, line):
+        if not line or not self._narration_on():
+            return False
+        self.say(line)
+        self._narrated = True
+        return True
+
+    def _narrate_ack(self):
+        if self._narrated:
+            return
+        self._narrate(narration.ack(self._tts_cfg(), rtl=self._rtl))
+
+    def _narrate_failure(self):
+        if not self._narration_on():
+            return
+        self.say(narration.completion("error", self._tts_cfg(),
+                                      rtl=self._rtl))
+
+    def _narrate_action(self, name, args):
+        if self._narrated:
+            return
+        line = narration.action(name, args, self._tts_cfg(), rtl=self._rtl)
+        if line:
+            self._narrate(line)
+        elif name not in DIRECT_TOOLS and name not in SILENT_RESULTS:
+            self._narrate_ack()
+
+    def _set_hint(self, name, result=""):
+        value = narration.hint(name, result)
+        if value:
+            self._finish_hint = value
+
+    def _spoken_answer(self, answer, silent=False):
+        if self._canned:
+            hint = self._finish_hint
+            line = (narration.completion(hint, self._tts_cfg(), rtl=self._rtl)
+                    if hint else "")
+            # Search results are informative: read the real answer instead of
+            # replacing it with a generic "it's on the screen" line.
+            if line and hint != "search":
+                return line
+        if silent:
+            return narration.completion("done", self._tts_cfg(),
+                                        rtl=self._rtl)
+        return answer
 
     def _remember(self, user_text, answer):
         turns = int(self.cfg.get("agent", {}).get("history_turns", 8))

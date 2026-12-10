@@ -106,6 +106,8 @@ DEFAULTS = {
         "volume": 100,
         "max_chars": 700,
         "speak_answers": True,
+        "narrate_actions": True,  # short spoken updates while working
+        "address_as": "sir",  # empty = no form of address
     },
     "stt": {
         "backend": "tinyasr",  # tinyasr | whisper

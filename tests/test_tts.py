@@ -33,6 +33,22 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(tts.piper_voice_for("سلام", {}),
                          "fa_IR-amir-medium")
 
+    def test_dominant_script_chooses_the_voice(self):
+        self.assertFalse(tts.is_rtl(
+            "I'm searching Digikala for اس ۲۵ اولترا, sir."))
+        self.assertTrue(tts.is_rtl("قیمت S25 Ultra را پیدا کردم."))
+        self.assertTrue(tts.is_rtl(
+            "قیمت Samsung Galaxy S25 Ultra 5G را بگو."))
+        self.assertTrue(tts.is_rtl(
+            "قیمت Samsung Galaxy S25 Ultra 5G 512GB Titanium Gray را بگو."))
+        self.assertTrue(tts.is_rtl("S25 Ultra را باز کن."))
+        self.assertFalse(tts.is_rtl("I'm opening گوشی for you, sir."))
+        self.assertFalse(tts.is_rtl(""))
+        self.assertEqual(
+            tts.piper_voice_for(
+                "I'm searching Digikala for اس ۲۵ اولترا, sir.", {}),
+            "en_US-joe-medium")
+
     def test_speed_is_gentle_and_bounded(self):
         base = {"piper_length_scale": 1.06}
         self.assertAlmostEqual(tts.piper_speed(base), 1.06)

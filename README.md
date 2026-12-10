@@ -575,6 +575,8 @@ output, and a read-only allow-list for commands that do not need confirmation.
 | `tts.volume` | `100` | 0…100 |
 | `tts.max_chars` | `700` | Longer answers are trimmed for speech |
 | `tts.speak_answers` | `true` | Speak local and model answers |
+| `tts.narrate_actions` | `true` | Short spoken updates while working |
+| `tts.address_as` | `sir` | How Seda addresses you; empty disables it |
 | `stt.backend` | `tinyasr` | `tinyasr` (bundled, streaming) or `whisper` |
 | `stt.whisper_model` | `small` | `base`, `small`, or `medium` |
 | `stt.device` | `cpu` | `cpu` or `cuda` when CTranslate2 supports it |
@@ -602,6 +604,16 @@ TTS prefers local neural voices. English uses
 [Kokoro](https://github.com/thewh1teagle/kokoro-onnx) with `bm_fable`, a warm
 British male storyteller; Persian uses Piper's `fa_IR-amir-medium`. Answers keep
 their normal text, with a light, dry humour style set in the agent prompt.
+
+Seda also narrates what it is doing in short spoken lines: “I'm searching
+Digikala for the S25 Ultra, sir,” then “Here's the price, sir. The details are
+on the screen.” Page opens finish with “It's open and ready on your PC, sir.”
+The lines use the same warm voice, add no model calls, and are only spoken once
+per request. Set `tts.narrate_actions` to `false` for final answers only, or
+change `tts.address_as` to use a different name (an empty value drops it).
+Mixed lines follow the language of the sentence: a Persian request with an
+English model name keeps the Persian voice, and an English line with a Persian
+name keeps the English voice.
 
 Download the models once (about 450 MB total):
 

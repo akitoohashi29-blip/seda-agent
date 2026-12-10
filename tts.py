@@ -22,6 +22,15 @@ import wave
 from pathlib import Path
 
 RTL_RE = re.compile("[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]")
+LATIN_RE = re.compile(r"[A-Za-z]")
+# Persian-only letters and common words. A Persian function word is a strong
+# signal even when a long Latin model name dominates the character count.
+FA_MARK_RE = re.compile(r"[پچژگکی]")
+FA_STRONG_RE = re.compile(
+    r"(?:^|[\s،,.!?؟])(?:را|است|هست|کن|کنم|کنید|می|نمی|این|آن|برای|از|به|"
+    r"با|که|چه|چی|بگو|بخوان)(?=$|[\s،,.!?؟])")
+FA_WORD_RE = re.compile(
+    r"(?:^|[\s،,.!?؟])(?:قیمت|گوشی|لطفا|قربان)(?=$|[\s،,.!?؟])")
 CREATE_NO_WINDOW = 0x08000000
 BASE = Path(__file__).resolve().parent
 DEFAULT_PIPER_DIR = BASE / "models" / "piper"
@@ -29,7 +38,24 @@ DEFAULT_KOKORO_DIR = BASE / "models" / "kokoro"
 
 
 def is_rtl(text):
-    return bool(RTL_RE.search(text or ""))
+    """Pick the language a mixed line is mostly in.
+
+    A Persian sentence with a long Latin product name should still use the
+    Persian voice, while an English line with a short Persian brand name stays
+    English. Common Persian words and Persian-only letters make the call.
+    """
+    text = text or ""
+    rtl = len(RTL_RE.findall(text))
+    latin = len(LATIN_RE.findall(text))
+    if not rtl:
+        return False
+    if not latin:
+        return True
+    if rtl >= 4 and FA_STRONG_RE.search(text):
+        return True
+    if (FA_MARK_RE.search(text) or FA_WORD_RE.search(text)) and rtl >= 2:
+        return rtl * 3 >= latin
+    return rtl > latin
 
 
 def clean_for_speech(text):
