@@ -1,9 +1,13 @@
 arabic-reshaper==3.1.0
 certifi>=2024.2.2
+edge-tts==7.4.2
 keyboard==0.13.5
+kokoro-onnx==0.6.1
 numpy==2.5.5
 Pillow==13.0.0
+piper-tts==1.9.0
 playwright>=1.45
 pyperclip==1.11.0
 python-bidi==0.6.12
 sounddevice==0.5.6
+soundfile==0.14.0

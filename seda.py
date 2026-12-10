@@ -967,8 +967,7 @@ def main():
     log("Siri Agent starting")
     log(f"brain: {cfg['brain'].get('provider')} "
         f"ready={brain_ready(cfg)} model={cfg['brain'].get('model')}")
-    log(f"tts: {'on' if speaker.enabled else 'off'} "
-        f"voice={speaker.voice or '(default)'}")
+    log(f"tts: {speaker.describe()}")
     log(f"wake words: {', '.join(cfg.get('wake_words', []))}")
     agent_key = "+".join(KEY_PARTS)
     dictation_key = "+".join(DICTATION_PARTS)

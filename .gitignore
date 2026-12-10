@@ -16,6 +16,8 @@ position.txt
 
 # Downloaded local models
 models/whisper/
+models/piper/
+models/kokoro/
 
 # Learned tasks and website workflows (contain spoken commands and page data)
 task_memory.json

@@ -79,8 +79,30 @@ DEFAULTS = {
     },
     "tts": {
         "enabled": True,
-        "voice": "",
-        "rate": 0,
+        "engine": "auto",  # auto | kokoro | piper | edge | sapi
+        "voice": "",  # SAPI last-resort voice; empty = pick a male voice
+        "kokoro_dir": "models/kokoro",
+        "kokoro_model": "kokoro-v1.0.onnx",
+        "kokoro_voices": "voices-v1.0.bin",
+        "kokoro_voice": "bm_fable",  # warm British male storyteller
+        "kokoro_speed": 0.95,  # slightly slower and warmer
+        "kokoro_lang": "en-gb",
+        "kokoro_chunk_chars": 240,
+        "piper_dir": "models/piper",
+        "piper_voice_en": "en_US-joe-medium",
+        "piper_voice_fa": "fa_IR-amir-medium",
+        "piper_length_scale": 1.06,  # above 1 is slower and warmer
+        "piper_noise_scale": 0.6,
+        "piper_noise_w": 0.7,
+        "piper_sentence_silence": 0.18,
+        "piper_chunk_chars": 320,
+        "edge_enabled": True,  # online fallback only when local fails
+        "edge_voice_en": "en-GB-RyanNeural",
+        "edge_voice_fa": "fa-IR-FaridNeural",
+        "edge_rate": "-5%",
+        "edge_pitch": "-1Hz",
+        "edge_timeout": 8,
+        "rate": 0,  # SAPI rate, or a speed tweak for Piper
         "volume": 100,
         "max_chars": 700,
         "speak_answers": True,

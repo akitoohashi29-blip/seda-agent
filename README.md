@@ -42,8 +42,9 @@ habit.
 - **Local speech models** — the bundled tinyasr engine is offline and streams
   English + Persian text as you speak. An optional Whisper model is available
   for higher accuracy; it also runs entirely on the machine.
-- **Text-to-speech** — answers are spoken with the Windows SAPI voices already
-  installed. No cloud TTS, no extra package.
+- **Human-like local voice** — answers are spoken by the offline Kokoro neural
+  engine with a warm British male voice, a local Piper Persian voice, and an
+  online neural fallback only if the local engines fail. No API key.
 - **Confirmation card** — shell commands, file writes, insertions, and sharing
   a file with a cloud model wait for **Enter** to approve or **Esc** to cancel.
 - **Still focus-safe** — the pill uses a no-activate window, so the app you are
@@ -57,6 +58,7 @@ habit.
 - ~40 MB for the bundled speech model and engine
 - Google Chrome (preferred) or Microsoft Edge for website control
 - Optional: ~0.5 GB for the local Whisper `small` model
+- Optional: ~450 MB for the local neural voice models
 - A brain is optional: an API key **or** [Ollama](https://ollama.com/) locally
 
 The original Seda app can stay installed. Siri Agent is a separate app with its
@@ -549,9 +551,27 @@ output, and a read-only allow-list for commands that do not need confirmation.
 | `site_api.proxy` | empty | Empty, `direct`, or a proxy URL |
 | `site_api.insecure_ssl` | `false` | Skip TLS verification (avoid) |
 | `site_api.user_agent` | empty | Override the built-in browser User-Agent |
-| `tts.enabled` | `true` | Windows SAPI only |
-| `tts.voice` | auto | A voice name from Windows, e.g. `Microsoft Zira Desktop` |
-| `tts.rate` | `0` | SAPI rate, roughly -10…10 |
+| `tts.enabled` | `true` | Enable spoken answers |
+| `tts.engine` | `auto` | `auto` chains local voices, then online, then SAPI; or force `kokoro` / `piper` / `edge` / `sapi` |
+| `tts.voice` | auto | SAPI last-resort voice; auto picks a male voice |
+| `tts.kokoro_dir` | `models/kokoro` | Kokoro model folder |
+| `tts.kokoro_voice` | `bm_fable` | Warm British male voice |
+| `tts.kokoro_speed` | `0.95` | Slightly slower, warmer delivery |
+| `tts.kokoro_lang` | `en-gb` | Kokoro language (matches Fable) |
+| `tts.kokoro_chunk_chars` | `240` | Smaller chunks start speaking sooner |
+| `tts.piper_dir` | `models/piper` | Local Piper voice models |
+| `tts.piper_voice_en` | `en_US-joe-medium` | English backup voice |
+| `tts.piper_voice_fa` | `fa_IR-amir-medium` | Male Persian voice |
+| `tts.piper_length_scale` | `1.06` | Slightly slower, warmer delivery |
+| `tts.piper_noise_scale` | `0.6` | Voice variation |
+| `tts.piper_noise_w` | `0.7` | Rhythm variation |
+| `tts.piper_sentence_silence` | `0.18` | Natural pause between sentences |
+| `tts.piper_chunk_chars` | `320` | Piper playback chunk size |
+| `tts.edge_enabled` | `true` | Online neural fallback when local voices fail |
+| `tts.edge_voice_en` | `en-GB-RyanNeural` | Online English fallback voice |
+| `tts.edge_voice_fa` | `fa-IR-FaridNeural` | Online Persian fallback voice |
+| `tts.edge_timeout` | `8` | Seconds before the online fallback gives up |
+| `tts.rate` | `0` | SAPI rate; also tweaks Piper speed, roughly -10…10 |
 | `tts.volume` | `100` | 0…100 |
 | `tts.max_chars` | `700` | Longer answers are trimmed for speech |
 | `tts.speak_answers` | `true` | Speak local and model answers |
@@ -578,14 +598,31 @@ output, and a read-only allow-list for commands that do not need confirmation.
 
 ## Text-to-speech
 
-TTS uses the voices installed in Windows through `System.Speech`, so it works
-offline and adds no dependency. Siri Agent prefers natural voices such as Zira,
-Aria, or Jenny when present.
+TTS prefers local neural voices. English uses
+[Kokoro](https://github.com/thewh1teagle/kokoro-onnx) with `bm_fable`, a warm
+British male storyteller; Persian uses Piper's `fa_IR-amir-medium`. Answers keep
+their normal text, with a light, dry humour style set in the agent prompt.
 
-Persian text is only spoken when a Persian voice is installed. Otherwise the
-answer is shown on screen without speech. To add voices, open **Settings →
-Time & language → Speech → Add voices** (availability depends on the Windows
-edition). You can pin a voice with `tts.voice`.
+Download the models once (about 450 MB total):
+
+```powershell
+# English: Kokoro
+New-Item -ItemType Directory -Force models\kokoro | Out-Null
+Invoke-WebRequest -Uri "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/kokoro-v1.0.onnx" -OutFile "models\kokoro\kokoro-v1.0.onnx"
+Invoke-WebRequest -Uri "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin" -OutFile "models\kokoro\voices-v1.0.bin"
+
+# Persian: Piper
+.venv\Scripts\python -m piper_tts.download_voices --data-dir models\piper en_US-joe-medium fa_IR-amir-medium
+```
+
+Both engines run on the CPU and need no network after the models are
+downloaded. `tts.engine` defaults to `auto`: it tries Kokoro for English and
+Piper for Persian, then the online Edge neural voice if a local engine fails,
+then the installed Windows SAPI voices. Set `tts.engine` to `kokoro`, `piper`,
+`edge`, or `sapi` to narrow the chain to that backend, or pin a SAPI voice with
+`tts.voice`.
+If no Persian voice is available at all, the answer is shown without speech.
+Kokoro does not have a Persian voice, so Persian stays on Piper locally.
 
 ## Local speech-to-text (Whisper)
 
@@ -659,7 +696,9 @@ argument `seda.py` (working directory: this folder) in
   `--hotkey` and `--dictation-hotkey`. On layouts without a backtick key, choose
   another pair.
 - **No answer sound** — check `tts.enabled` and the Windows volume; run
-  `--selftest`. Persian needs a Persian voice.
+  `--selftest`. If the log says the Kokoro model is missing, download it with the
+  commands in [Text-to-speech](#text-to-speech). Persian needs the Persian Piper
+  model; without it, the online fallback is used when available.
 - **"No brain" card** — free-form requests need `brain.provider` plus a key or
   a local Ollama server. Local commands still work.
 - **Brain errors** — run `--check-brain`; the card shows the HTTP error, and
@@ -686,7 +725,7 @@ web.py               Playwright browser worker and page snapshots
 site_memory.py       learned website workflows, keyed by domain
 task_memory.py       learned task catalog and replay plans
 llm.py               OpenAI-compatible chat/tool client
-tts.py               Windows SAPI speaker
+tts.py               Local/online neural speaker with SAPI fallback
 config.py            defaults and config.json merging
 preview_agent.py     development preview renderer
 fonts/               Inter and Vazirmatn (OFL)
