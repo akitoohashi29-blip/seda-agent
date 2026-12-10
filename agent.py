@@ -1091,7 +1091,7 @@ class Agent:
         if silent:
             return narration.completion("done", self._tts_cfg(),
                                         rtl=self._rtl)
-        return answer
+        return narration.strip_address(answer)
 
     def _remember(self, user_text, answer):
         turns = int(self.cfg.get("agent", {}).get("history_turns", 8))
