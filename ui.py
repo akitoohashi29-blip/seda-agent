@@ -54,6 +54,10 @@ STATUS_GAP = 3.0
 LINE_H = 15.0
 MAX_EXTRA_LINES = 5
 
+IMG_BOX = 68.0
+IMG_GAP = 12.0
+IMG_RADIUS = 14.0
+
 TIMER_W = 34.0
 TIMER_H = 18.5
 TIMER_FROM_RIGHT = 96.0
@@ -122,6 +126,8 @@ class Layout:
     block_top: int
     status_base: int
     text_base: int
+    text_x: int = 0
+    image_box: int = 0
 
 
 @dataclass
@@ -151,6 +157,8 @@ class Theme:
         self.max_w = px(MAX_W)
         self.max_h = px(BASE_H + MAX_EXTRA_LINES * LINE_H)
         self.text_x = px(TEXT_X)
+        self.img_box = px(IMG_BOX)
+        self.img_gap = px(IMG_GAP)
         self.right_zone = px(RIGHT_ZONE)
         self.ctrl_zone = self.right_zone + px(10.0)
         self.status_h = px(STATUS_H)
@@ -219,22 +227,26 @@ class Theme:
         return out or ([""] if text else [])
 
     def layout(self, text, status, max_w=None, max_lines=None,
-               keep_start=False):
+               keep_start=False, image=False):
         text = text or ""
         rtl = base_rtl(text)
         bidi = is_rtl(text)
         font = self.fa_body if bidi else self.body_font
         max_w = max_w or self.max_w
+        image_box = self.img_box if image else 0
+        extra = self.img_box + self.img_gap if image else 0
+        text_x = self.text_x + extra
         full = visual(text, bidi)
         full_w = font.getlength(full) if text else 0.0
-        max_text = max_w - self.text_x - self.right_zone
+        max_text = max_w - text_x - self.right_zone
+        min_w = self.min_w + extra
         if not text:
             raw = []
-            w = self.min_w
+            w = int(min_w)
         elif full_w <= max_text:
             raw = [text]
-            w = int(clamp(self.text_x + full_w + self.right_zone,
-                          self.min_w, max_w))
+            w = int(clamp(text_x + full_w + self.right_zone,
+                          min_w, max_w))
         else:
             raw = self._wrap(text, max_text, font, bidi)
             w = int(max_w)
@@ -249,6 +261,8 @@ class Theme:
         raw = raw or []
         count = max(1, len(raw))
         h = min(max_h, self.base_h + (count - 1) * self.line_h)
+        if image:
+            h = max(h, image_box + self.px(12))
 
         lines = []
         for i, item in enumerate(raw):
@@ -270,7 +284,8 @@ class Theme:
             top = int(round((h - block_h) / 2.0 + 0.5 * self.s))
         status_base = top + self.cap_height(self.status_font)
         text_base = top + self.px(TEXT_TOP) + self.cap_height(font)
-        return Layout(w, h, lines, rtl, font, top, status_base, text_base)
+        return Layout(w, h, lines, rtl, font, top, status_base, text_base,
+                      text_x, image_box)
 
     def status_width(self, status, rtl=False):
         font = self.fa_status if is_rtl(status) else self.status_font
@@ -610,10 +625,11 @@ class Renderer:
         d = ImageDraw.Draw(layer)
         cap = t.cap_height(t.status_font)
         dot_r = 4.0 * s
+        text_x = layout.text_x or t.text_x
         if layout.rtl:
             dot_cx = w - t.right_zone - dot_r
         else:
-            dot_cx = t.text_x + dot_r
+            dot_cx = text_x + dot_r
         dot_cy = layout.status_base - cap / 2.0
         glow_d = int(24 * s)
         if status == "Paused":
@@ -634,25 +650,60 @@ class Renderer:
             d.text((w - t.right_zone - 16.5 * s, layout.status_base), status,
                    font=t.status_font, fill=MUTED + (255,), anchor="rs")
         else:
-            d.text((t.text_x + 16.5 * s, layout.status_base), status,
+            d.text((text_x + 16.5 * s, layout.status_base), status,
                    font=t.status_font, fill=MUTED + (255,), anchor="ls")
         for i, line in enumerate(layout.lines):
             base = layout.text_base + i * t.line_h
             if layout.rtl:
                 x = w - t.right_zone - line.width
             else:
-                x = t.text_x
+                x = text_x
             d.text((x, base), line.display, font=layout.font,
                    fill=INK + (255,), anchor="ls")
 
         clip = Image.new("L", (w, h), 0)
         ImageDraw.Draw(clip).rectangle(
-            (t.text_x - 2, 0, w - t.right_zone, h), fill=255)
+            (text_x - 2, 0, w - t.right_zone, h), fill=255)
         layer.putalpha(ImageChops.multiply(layer.getchannel("A"), clip))
         return layer
 
+    def _image_layer(self, w, h, layout, image):
+        box = int(layout.image_box or 0)
+        if box <= 0 or image is None:
+            return None
+        t = self.t
+        try:
+            im = image.convert("RGB")
+            side = min(im.width, im.height)
+            left = (im.width - side) // 2
+            top = (im.height - side) // 2
+            im = im.crop((left, top, left + side, top + side))
+            im = im.resize((box * 2, box * 2), Image.LANCZOS)
+            im = im.resize((box, box), Image.LANCZOS).convert("RGBA")
+        except Exception:
+            return None
+        radius = max(1, int(t.px(IMG_RADIUS)))
+        mask = rounded_mask(box, box, radius, 4)
+        im.putalpha(mask)
+
+        layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        x = t.text_x
+        y = int((h - box) / 2)
+        shadow = Image.new("RGBA", (box, box), (0, 0, 0, 0))
+        shadow.putalpha(mask.point(lambda v: int(v * 0.45)))
+        shadow = shadow.filter(ImageFilter.GaussianBlur(3.0 * t.s))
+        layer.alpha_composite(shadow, (x, y + int(2 * t.s)))
+        layer.alpha_composite(im, (x, y))
+        rim = Image.new("RGBA", (box, box), (0, 0, 0, 0))
+        ImageDraw.Draw(rim).rounded_rectangle(
+            (0, 0, box - 1, box - 1), radius=radius,
+            outline=(255, 255, 255, 86), width=max(1, int(t.s)))
+        rim.putalpha(ImageChops.multiply(rim.getchannel("A"), mask))
+        layer.alpha_composite(rim, (x, y))
+        return layer
+
     def build(self, layout, w, h, status, paused, elapsed, backdrop,
-              win_x, win_y, agent=False):
+              win_x, win_y, agent=False, image=None):
         t = self.t
         s = t.s
         pad = t.pad
@@ -685,12 +736,15 @@ class Renderer:
             if len(self._glass_cache) > 6:
                 self._glass_cache.pop(next(iter(self._glass_cache)))
         border = self._border(w, h)
+        picture = self._image_layer(w, h, layout, image)
         text = self._text_layer(w, h, layout, status)
         ctrl = controls_patch(t, h, paused, elapsed, agent)
 
         content = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         content.alpha_composite(glass)
         content.alpha_composite(border)
+        if picture is not None:
+            content.alpha_composite(picture)
         content.alpha_composite(text)
         content.alpha_composite(ctrl, (int(w - t.ctrl_zone), 0))
 
@@ -902,6 +956,7 @@ class GlassPopup:
 
         self.commands = queue.Queue()
         self.text = ""
+        self.image = None
         self.status = "Listening..."
         self.paused = False
         self.state = "listening"
@@ -1125,7 +1180,8 @@ class GlassPopup:
         pad = t.pad
         self.layout = t.layout(self.text, self.status, max_w=t.max_w,
                                max_lines=self.max_lines,
-                               keep_start=self.keep_start)
+                               keep_start=self.keep_start,
+                               image=self.image is not None)
         self.ww = self.layout.w + 2 * pad
         self.wh = self.layout.h + 2 * pad
         self.win_x = self._center_x()
@@ -1133,7 +1189,7 @@ class GlassPopup:
         self.base = self.renderer.build(
             self.layout, self.layout.w, self.layout.h, self.status,
             self.paused, self._elapsed_text(), self.backdrop,
-            self.win_x, self.win_y, self.agent_mode)
+            self.win_x, self.win_y, self.agent_mode, self.image)
 
     def _flow_frame(self, now):
         state = ("paused" if self.paused else
@@ -1169,8 +1225,10 @@ class GlassPopup:
         self.commands.put(("agent_text", (text, status, max_lines)))
         self._wake()
 
-    def agent_finish(self, text, status="Done", hold=None, max_lines=10):
-        self.commands.put(("agent_done", (text, status, hold, max_lines)))
+    def agent_finish(self, text, status="Done", hold=None, max_lines=10,
+                     image=None):
+        self.commands.put(
+            ("agent_done", (text, status, hold, max_lines, image)))
         self._wake()
 
     def confirm(self, prompt, hint="Enter / Esc"):
@@ -1228,6 +1286,7 @@ class GlassPopup:
         """Show the pill from the top edge and start the slide-down."""
         now = time.monotonic()
         self.text = text
+        self.image = None
         self.status = status
         self.paused = False
         self.state = state
@@ -1282,6 +1341,7 @@ class GlassPopup:
         self.paused = False
         self.state = "done"
         self.hide_at = None
+        self.image = None
         if self.mode in ("hidden", "closing"):
             self._open(status, text, "done", max_lines)
             return
@@ -1293,22 +1353,29 @@ class GlassPopup:
         self._rebuild()
         self._render_now()
 
-    def _do_agent_text(self, text, status="Working…", max_lines=10):
+    def _do_agent_text(self, text, status="Working…", max_lines=10,
+                       image=None):
         if self.mode in ("hidden", "closing"):
             self._do_agent_show(status, text, max_lines)
+            self.image = image
+            self._rebuild()
+            self._render_now()
             return
         self.agent_mode = True
         self.keep_start = True
-        if (text or "") == self.text and status == self.status:
+        if ((text or "") == self.text and status == self.status
+                and image is self.image):
             return
         self.text = text or ""
+        self.image = image
         self.status = status
         self.max_lines = max_lines
         self._rebuild()
         self._render_now()
 
-    def _do_agent_answer(self, text, status="Done", hold=None, max_lines=10):
-        self._do_agent_text(text, status, max_lines)
+    def _do_agent_answer(self, text, status="Done", hold=None, max_lines=10,
+                         image=None):
+        self._do_agent_text(text, status, max_lines, image)
         hold = 9.0 if hold is None else float(hold)
         self.hide_at = None if hold <= 0 else time.monotonic() + hold
 

@@ -4,17 +4,20 @@
 Digikala's search response includes the official product image for each
 listing. This module builds one local HTML page that points at those official
 image URLs and opens it in the default browser, so the gallery appears at once
-and the pictures load progressively from Digikala's CDN. The Siri answer card
-stays small; the gallery is a separate window with titles, prices, and links.
+and the pictures load progressively from Digikala's CDN. A normal Digikala
+search also shows one main official picture inside the floating answer card;
+the gallery is a separate window with titles, prices, and links.
 """
 
 from __future__ import annotations
 
 import hashlib
 import html
+import io
 import os
 import re
 import tempfile
+import threading
 import webbrowser
 from pathlib import Path
 
@@ -22,6 +25,9 @@ import site_api
 
 GALLERY_DIR = Path(tempfile.gettempdir()) / "siri-pictures"
 MAX_IMAGES = 8
+CARD_CACHE_LIMIT = 8
+_CARD_CACHE = {}
+_CARD_LOCK = threading.Lock()
 _SITE_ALIASES = (
     "digikala", "digi kala", "دیجی کالا", "دی جی کالا",
 )
@@ -39,6 +45,9 @@ _PICTURE_BLOCKERS = {
     "open", "launch", "start", "visit", "click", "buy", "purchase",
     "download", "install", "باز", "بازش", "بازکن", "برو", "کلیک", "بخر",
     "خرید", "دانلود", "نصب",
+}
+_GALLERY_WORDS = {
+    "gallery", "all", "every", "گالری", "همه", "همش", "همه‌ش", "تمام",
 }
 
 
@@ -80,8 +89,10 @@ def match_command(text, fallback_query=""):
                 has_site = True
             else:
                 index += 1
+    gallery = any(token in _GALLERY_WORDS for token in tokens)
     tokens = [token for token in tokens
-              if not _is_picture(token) and token not in _PICTURE_FILLERS]
+              if not _is_picture(token) and token not in _PICTURE_FILLERS
+              and token not in _GALLERY_WORDS]
     if any(token in _PICTURE_BLOCKERS for token in tokens):
         return None
     query = " ".join(tokens).strip()
@@ -93,7 +104,8 @@ def match_command(text, fallback_query=""):
         return None
     if not re.search(r"[0-9a-z\u0600-\u06ff]", query):
         return None
-    return "digikala_pictures", {"query": query}
+    tool = "digikala_pictures" if gallery else "digikala_search"
+    return tool, {"query": query}
 
 
 def _safe_link(url):
@@ -112,6 +124,60 @@ def _official_url(url):
     if "x-oss-process=" in url:
         url = re.sub(r"([hw])_\d+", r"\1_1200", url)
     return url
+
+
+def _card_url(url):
+    """Request a small official rendition for the floating card."""
+    url = _official_url(url)
+    if not url:
+        return ""
+    if "x-oss-process=" in url:
+        return re.sub(r"([hw])_\d+", r"\1_240", url)
+    sep = "&" if "?" in url else "?"
+    return url + f"{sep}x-oss-process=image/resize,m_lfit,h_240,w_240"
+
+
+def card_image(query, ctx):
+    """Download one main product picture for the answer card.
+
+    Returns a PIL image, or None when the picture cannot be loaded. The
+    search response is already cached, so this only adds one small download.
+    """
+    cfg = ((getattr(ctx, "config", None) or {}).get("site_api") or {})
+    if not cfg.get("enabled", True):
+        return None
+    log = getattr(ctx, "log", None) or (lambda *_: None)
+    try:
+        _site, _action, _values, _data, rows = site_api.fetch_rows(
+            "digikala_search", {"query": query}, ctx, limit=1)
+    except site_api.ApiError as exc:
+        log(f"pictures: card search failed: {exc}")
+        return None
+    if not rows:
+        return None
+    url = _card_url(rows[0][1].get("image"))
+    if not url:
+        return None
+    with _CARD_LOCK:
+        cached = _CARD_CACHE.get(url)
+    if cached is not None:
+        return cached
+    try:
+        from PIL import Image
+        raw, _content = site_api.fetch_bytes(
+            url, cfg, timeout=8, max_bytes=1500000, log=log)
+        image = Image.open(io.BytesIO(raw))
+        image.load()
+        image = image.convert("RGB")
+    except Exception as exc:
+        log(f"pictures: card image failed: {exc}")
+        return None
+    with _CARD_LOCK:
+        _CARD_CACHE[url] = image
+        while len(_CARD_CACHE) > CARD_CACHE_LIMIT:
+            _CARD_CACHE.pop(next(iter(_CARD_CACHE)))
+    log(f"pictures: card image {image.width}x{image.height}")
+    return image
 
 
 def _page(query, rows, images):

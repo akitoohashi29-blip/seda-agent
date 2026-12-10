@@ -33,13 +33,13 @@ class FastPathTests(unittest.TestCase):
     def test_picture_requests(self):
         self.assertEqual(
             agent.fast_site_command("عکس دیجی‌کالا S22 اولترا"),
-            ("digikala_pictures", {"query": "s22 اولترا"}))
+            ("digikala_search", {"query": "s22 اولترا"}))
         self.assertEqual(
             agent.fast_site_command("pictures of S22 Ultra on Digikala"),
-            ("digikala_pictures", {"query": "s22 ultra"}))
+            ("digikala_search", {"query": "s22 ultra"}))
         self.assertEqual(
             agent.fast_site_command("عکس‌هاش رو نشون بده", "s22 اولترا"),
-            ("digikala_pictures", {"query": "s22 اولترا"}))
+            ("digikala_search", {"query": "s22 اولترا"}))
         self.assertIsNone(
             agent.fast_site_command("عکس‌هاش رو نشون بده"))
 

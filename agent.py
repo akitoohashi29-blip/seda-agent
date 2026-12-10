@@ -47,11 +47,11 @@ Some sites have fast API skills (tools such as digikala_search and
 youtube_search). When one fits, call it first: it returns the site data in one
 step without Chrome. For example, "search Digikala for S22 Ultra" or "توی
 دیجی‌کالا سرچ کن S22 اولترا" should call digikala_search with the product
-words, not open the site. When the user asks for pictures, photos, or images
-of Digikala products, call digikala_pictures: it opens a gallery of the
-official product images. Use the browser tools only when no API skill fits,
-when the user asks to see or click the actual page, or when the task needs a
-login, checkout, or other on-page interaction.
+words, not open the site. A Digikala search also shows the top product's
+official picture in the card. Call digikala_pictures only when the user asks
+for all pictures or a gallery; it opens a separate page. Use the browser tools
+only when no API skill fits, when the user asks to see or click the actual
+page, or when the task needs a login, checkout, or other on-page interaction.
 You can control a real Chrome window. When the user asks to open, use, read, or
 navigate a website, use browser_navigate (not open_url or web_search) so the
 real site opens in that window and you can interact with it. If you do not know
@@ -211,13 +211,15 @@ class Agent:
                     return True
                 if not result.startswith("ERROR:"):
                     self.log(f"site api: fast path {tool}")
-                    if tool in ("digikala_search", "digikala_pictures"):
+                    image = None
+                    if tool == "digikala_search":
                         query = str(args.get("query") or "").strip()
                         if query:
                             self.last_digikala_query = query
+                            image = pictures.card_image(query, ctx)
                     if cancel.is_set():
                         return True
-                    self._finish(command, result, "Done", ui)
+                    self._finish(command, result, "Done", ui, image=image)
                     return True
                 self.log("site api: fast path failed: "
                          + result[len("ERROR:"):].strip()[:160])
@@ -291,6 +293,7 @@ class Agent:
             return self._run_read_task(task, command, cancel, ui, ctx)
 
         results = []
+        card_query = ""
         error = None
         declined = False
         for step in steps:
@@ -304,6 +307,10 @@ class Agent:
             except Exception as exc:
                 result = f"ERROR: {exc}"
             results.append((name, result))
+            if not result.startswith("ERROR:") and name == "digikala_search":
+                query = str(args.get("query") or "").strip()
+                if query:
+                    card_query = query
             if result.startswith("The user declined"):
                 declined = True
                 error = result
@@ -328,7 +335,9 @@ class Agent:
         elif not answer and results and len(results[-1][1]) <= 600:
             answer = results[-1][1]
         silent = bool(results) and results[-1][0] in SILENT_RESULTS
-        self._finish(command, answer or "Done.", "Done", ui, silent=silent)
+        image = pictures.card_image(card_query, ctx) if card_query else None
+        self._finish(command, answer or "Done.", "Done", ui, silent=silent,
+                     image=image)
         return True
 
     def _run_read_task(self, task, command, cancel, ui, ctx):
@@ -342,6 +351,7 @@ class Agent:
         deferred = [step for step in steps if self._is_destructive_step(step)]
         results = []
         read_results = []
+        card_query = ""
         error = None
         declined = False
         for step in steps:
@@ -359,6 +369,11 @@ class Agent:
             results.append((name, result))
             if self._is_read_step(step):
                 read_results.append((name, result))
+            if not result.startswith("ERROR:") and name == "digikala_search":
+                query = str(args.get("query") or "").strip()
+                if query:
+                    card_query = query
+                    self.last_digikala_query = query
             if result.startswith("The user declined"):
                 declined = True
                 error = result
@@ -379,7 +394,9 @@ class Agent:
             if deferred and not self._run_deferred(
                     deferred, cancel, ui, ctx):
                 return True
-            self._finish(command, task["answer"], "Done", ui)
+            image = (pictures.card_image(card_query, ctx)
+                     if card_query else None)
+            self._finish(command, task["answer"], "Done", ui, image=image)
             return True
         if deferred:
             self.log("task memory: observed data changed; asking the brain")
@@ -387,11 +404,15 @@ class Agent:
         if all(self._is_direct_step(step) for step in steps):
             answer = results[-1][1]
             silent = results[-1][0] in SILENT_RESULTS
-            self._finish(command, answer, "Done", ui, silent=silent)
+            image = (pictures.card_image(card_query, ctx)
+                     if card_query else None)
+            self._finish(command, answer, "Done", ui, silent=silent,
+                         image=image)
             return True
         answer = self._synthesize(command, results, task.get("tier"))
         self.learning.refresh_answer(task["id"], answer, source_hash)
-        self._finish(command, answer, "Done", ui)
+        image = pictures.card_image(card_query, ctx) if card_query else None
+        self._finish(command, answer, "Done", ui, image=image)
         return True
 
     def _run_deferred(self, steps, cancel, ui, ctx):
@@ -515,6 +536,7 @@ class Agent:
         escalated = False
         plan = []
         read_results = []
+        card_query = ""
         while True:
             while steps < max_steps:
                 steps += 1
@@ -593,6 +615,12 @@ class Agent:
                             plan.append(step)
                             if self._is_read_step(step):
                                 read_results.append((name, result))
+                            if (name in ("digikala_search", "digikala_pictures")
+                                    and isinstance(args, dict)):
+                                query = str(args.get("query") or "").strip()
+                                if query:
+                                    card_query = query
+                                    self.last_digikala_query = query
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call["id"],
@@ -613,7 +641,9 @@ class Agent:
                     answer = "Done."
                 if cancel.is_set():
                     return
-                self._finish(command, answer, "Done", ui)
+                image = (pictures.card_image(card_query, ctx)
+                         if card_query else None)
+                self._finish(command, answer, "Done", ui, image=image)
                 if not declined and answer:
                     if not used_tools:
                         self._learn(command, "answer", [], answer, tier,
@@ -820,9 +850,9 @@ class Agent:
             self.say("I need a brain for that. Local commands still work.")
 
     # -- helpers ----------------------------------------------------------
-    def _finish(self, command, answer, status, ui, silent=False):
+    def _finish(self, command, answer, status, ui, silent=False, image=None):
         answer = str(answer or "").strip() or "Done."
-        ui.answer(answer, status)
+        ui.answer(answer, status, image=image)
         preview = " ".join(answer.split())
         self.log("answer: " + preview[:160]
                  + ("…" if len(preview) > 160 else ""))

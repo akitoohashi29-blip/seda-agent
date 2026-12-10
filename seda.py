@@ -373,7 +373,7 @@ class AgentUI:
         self.status = status
         self.popup.agent_update(self.body, status, self.max_lines)
 
-    def answer(self, text, status="Done"):
+    def answer(self, text, status="Done", image=None):
         if not self.alive():
             return
         text = str(text or "")
@@ -383,7 +383,7 @@ class AgentUI:
         hold = max(4.0, min(24.0, base + len(text) / 100.0))
         if status in ("Failed", "Brain error"):
             hold = max(hold, 8.0)
-        self.popup.agent_finish(text, status, hold, self.max_lines)
+        self.popup.agent_finish(text, status, hold, self.max_lines, image)
 
     def confirm(self, prompt, detail):
         if not self.alive():

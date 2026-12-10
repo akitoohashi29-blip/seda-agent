@@ -124,7 +124,6 @@ BUILTIN_SITES = {
                         "default": "",
                     },
                 },
-                "hint": "Say «عکس‌هاش رو نشون بده» or «عکس دیجی‌کالا …» for official pictures.",
                 "format": "{title} — {price}",
                 "limit": 5,
                 "read": True,
@@ -1142,6 +1141,48 @@ def _confirm(ctx, title, detail):
         if log:
             log(f"site api: confirm failed: {exc}")
         return False
+
+
+def fetch_bytes(url, cfg=None, headers=None, timeout=None, max_bytes=None,
+                log=None):
+    """Download a public image/file with the same TLS and safety rules."""
+    cfg = cfg or {}
+    _safe_url(url)
+    request_headers = {
+        "User-Agent": cfg.get("user_agent") or DEFAULT_UA,
+        "Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
+    }
+    request_headers.update(headers or {})
+    seconds = timeout if timeout is not None else cfg.get("timeout", 20)
+    try:
+        seconds = max(3.0, min(60.0, float(seconds)))
+    except Exception:
+        seconds = 20.0
+    cap = int(max_bytes or 6 * 1024 * 1024)
+    request = urllib.request.Request(url, headers=request_headers)
+    try:
+        response = _opener("media", cfg).open(request, timeout=seconds)
+        status = getattr(response, "status", 200)
+        raw = response.read(cap + 1)
+    except urllib.error.HTTPError as exc:
+        raise ApiError(f"image download failed: HTTP {exc.code}") from exc
+    except urllib.error.URLError as exc:
+        reason = getattr(exc, "reason", exc)
+        raise ApiError(f"image download failed: {reason}") from exc
+    except Exception as exc:
+        raise ApiError(f"image download failed: {exc}") from exc
+    if status >= 400:
+        raise ApiError(f"image download failed: HTTP {status}")
+    if len(raw) > cap:
+        raise ApiError("image is too large")
+    content_type = "image/jpeg"
+    try:
+        content_type = response.headers.get_content_type() or content_type
+    except Exception:
+        pass
+    if log:
+        log(f"image: {status} {len(raw)}B {content_type}")
+    return raw, content_type
 
 
 def fetch_data(tool, args, ctx):

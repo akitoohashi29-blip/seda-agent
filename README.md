@@ -273,18 +273,18 @@ and more reliable than driving the DOM for a simple search.
 Two site actions are built in:
 
 - `digikala_search(query, page)` — Digikala product titles and current Toman
-  prices, with a product link. Persian and English queries work.
+  prices, with a product link, plus the top product’s official picture in the
+  floating card. Persian and English queries work.
 - `youtube_search(query)` — YouTube video titles, channels, durations, and
   watch links.
-- `digikala_pictures(query, count)` — a separate local gallery with the
+- `digikala_pictures(query, count)` — a separate local gallery with several
   official product images, titles, current prices, and product links.
 
 There is also `api_sites`, which lists the loaded actions; ask “what API skills
-do you have?”. Ask for pictures with the product words (“عکس دیجی‌کالا S22
-اولترا” or “pictures of S22 Ultra on Digikala”), or just say “عکس‌هاش رو نشون
-بده” after a search, and Siri opens a local gallery immediately. The page
-points at the official listing images, so the browser loads them straight from
-Digikala’s CDN. There is no screenshot or generated artwork.
+do you have?”. A normal Digikala search shows one main product picture inside
+the card. Ask for a gallery (“همه عکس‌ها” or “all pictures”) to open the larger
+page; it points at the official listing images, so the browser loads them
+straight from Digikala’s CDN. There is no screenshot or generated artwork.
 
 The model is told to prefer these tools. Clear commands such as “search
 Digikala for S22 Ultra”, “توی دیجی‌کالا سرچ کن S22 اولترا”, or “یوتیوب lofi”

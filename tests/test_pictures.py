@@ -19,26 +19,35 @@ class PictureCommandTests(unittest.TestCase):
     def test_matches_obvious_picture_requests(self):
         self.assertEqual(
             pictures.match_command("عکس دیجی‌کالا S22 اولترا"),
-            ("digikala_pictures", {"query": "s22 اولترا"}))
+            ("digikala_search", {"query": "s22 اولترا"}))
         self.assertEqual(
             pictures.match_command("عکس‌های دی جی کالا گوشی سامسونگ"),
-            ("digikala_pictures", {"query": "گوشی سامسونگ"}))
+            ("digikala_search", {"query": "گوشی سامسونگ"}))
         self.assertEqual(
             pictures.match_command("pictures of S22 Ultra on Digikala"),
-            ("digikala_pictures", {"query": "s22 ultra"}))
+            ("digikala_search", {"query": "s22 ultra"}))
         self.assertEqual(
             pictures.match_command("show me photos from digikala s22"),
-            ("digikala_pictures", {"query": "s22"}))
+            ("digikala_search", {"query": "s22"}))
         self.assertEqual(
             pictures.match_command("search digikala for pictures of s22"),
-            ("digikala_pictures", {"query": "s22"}))
+            ("digikala_search", {"query": "s22"}))
+        self.assertEqual(
+            pictures.match_command("all pictures of s22 ultra on digikala"),
+            ("digikala_pictures", {"query": "s22 ultra"}))
+        self.assertEqual(
+            pictures.match_command("گالری عکس دیجی‌کالا s22 اولترا"),
+            ("digikala_pictures", {"query": "s22 اولترا"}))
 
     def test_followup_uses_previous_query(self):
         self.assertEqual(
             pictures.match_command("عکس‌هاش رو نشون بده", "s22 اولترا"),
-            ("digikala_pictures", {"query": "s22 اولترا"}))
+            ("digikala_search", {"query": "s22 اولترا"}))
         self.assertEqual(
             pictures.match_command("عکس دیجی‌کالا", "s22 اولترا"),
+            ("digikala_search", {"query": "s22 اولترا"}))
+        self.assertEqual(
+            pictures.match_command("همه عکس‌هاش رو نشون بده", "s22 اولترا"),
             ("digikala_pictures", {"query": "s22 اولترا"}))
         self.assertIsNone(
             pictures.match_command("عکس‌هاش رو نشون بده", ""))
@@ -61,6 +70,15 @@ class PictureCommandTests(unittest.TestCase):
         self.assertEqual(pictures._official_url(""), "")
         self.assertEqual(pictures._official_url("javascript:alert(1)"), "")
         self.assertEqual(pictures._official_url("data:image/png;base64,xx"), "")
+
+    def test_card_uses_small_official_image(self):
+        url = ("https://cdn.example.com/a.jpg?"
+               "x-oss-process=image/resize,m_lfit,h_1200,w_1200/quality,q_90")
+        fixed = pictures._card_url(url)
+        self.assertIn("h_240", fixed)
+        self.assertIn("w_240", fixed)
+        self.assertEqual(pictures._card_url(""), "")
+        self.assertEqual(pictures._card_url("javascript:alert(1)"), "")
 
     def test_gallery_uses_official_urls_and_escapes_text(self):
         rows = [

@@ -685,9 +685,10 @@ TOOLS = {
         _params({"text": S}, ["text"]), speak),
     "digikala_pictures": Tool(
         "digikala_pictures",
-        "Open a fast local gallery with official Digikala product pictures, "
-        "titles, current prices, and product links. Use this when the user "
-        "asks to see photos or pictures of Digikala results.",
+        "Open a separate local gallery with several official Digikala product "
+        "pictures, titles, current prices, and product links. Normal Digikala "
+        "search results already show the top product picture; use this only "
+        "when the user asks for all pictures or a gallery.",
         _params({
             "query": S,
             "count": {
