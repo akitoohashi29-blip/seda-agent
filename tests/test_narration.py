@@ -110,6 +110,25 @@ class NarrationTests(unittest.TestCase):
             "YouTube")
         self.assertEqual(narration.site_name(""), "")
 
+    def test_stray_honorifics_are_removed_from_old_answers(self):
+        self.assertEqual(
+            narration.strip_address("Here's the price, sir. Want the link?"),
+            "Here's the price. Want the link?")
+        self.assertEqual(
+            narration.strip_address("Sir, the page is open."),
+            "the page is open.")
+        self.assertEqual(
+            narration.strip_address("قربان، قیمت پیدا شد."),
+            "قیمت پیدا شد.")
+        self.assertEqual(
+            narration.strip_address("قیمت پیدا شد، قربان."),
+            "قیمت پیدا شد.")
+        # Real titles and normal mentions survive.
+        self.assertEqual(
+            narration.strip_address("Sir Isaac Newton was a physicist."),
+            "Sir Isaac Newton was a physicist.")
+        self.assertEqual(narration.strip_address(""), "")
+
 
 if __name__ == "__main__":
     unittest.main()

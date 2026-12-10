@@ -1018,7 +1018,8 @@ class Agent:
 
     # -- helpers ----------------------------------------------------------
     def _finish(self, command, answer, status, ui, silent=False, image=None):
-        answer = str(answer or "").strip() or "Done."
+        answer = narration.strip_address(
+            str(answer or "").strip()) or "Done."
         speak = bool(self.cfg.get("tts", {}).get("speak_answers", True))
         spoken = self._spoken_answer(answer, silent) if speak else ""
         can_speak = bool(spoken) and self.speaker is not None and \

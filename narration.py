@@ -60,6 +60,28 @@ def _suffix(address, rtl):
     return ("، " if rtl else ", ") + address
 
 
+SIR_START_RE = re.compile(
+    r"(?i)(^|(?<=[.!?])\s+)(?:sir|madam)\s*[,،]\s*")
+SIR_TAIL_RE = re.compile(r"(?i)\s*[,،]\s*(?:sir|madam)\b")
+FA_SIR_START_RE = re.compile(r"(^|(?<=[.!?])\s+)قربان\s*[،,]\s*")
+FA_SIR_TAIL_RE = re.compile(r"\s*[،,]\s*قربان\b")
+
+
+def strip_address(text):
+    """Remove a stray 'sir' from a model or learned answer.
+
+    The prompt keeps the tone friendly, but old learned answers can still
+    contain the old honorific. Only comma-led forms are touched, so titles
+    such as "Sir Isaac Newton" survive.
+    """
+    text = str(text or "")
+    text = SIR_START_RE.sub(r"\1", text)
+    text = SIR_TAIL_RE.sub("", text)
+    text = FA_SIR_START_RE.sub(r"\1", text)
+    text = FA_SIR_TAIL_RE.sub("", text)
+    return re.sub(r"[ \t]{2,}", " ", text).strip()
+
+
 def _clean_query(value, limit=70):
     text = re.sub(r"\s+", " ", str(value or "")).strip()
     text = text.strip(" \t\"'“”‘’.,،;؛:!?؟")
