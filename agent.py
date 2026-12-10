@@ -578,21 +578,25 @@ class Agent:
             return
         ok = not result.startswith("ERROR:")
         declined = result.startswith("The user declined")
+        local = None
         if ok and not declined:
             self._set_hint(intent.tool, result)
             self._canned = True
+            local = self._local_action_answer(
+                command, [(intent.tool, intent.args, result)])
         self._remember(command, result)
         if declined:
             status = "Cancelled"
         else:
             status = "Done" if ok else "Failed"
-        ui.answer(result[len("ERROR:"):].strip() if not ok else result, status)
+        shown = local or (result[len("ERROR:"):].strip() if not ok else result)
+        ui.answer(shown, status)
         if not ok and not declined:
             self._narrate_failure()
         if ok and not declined and \
                 self.cfg.get("tts", {}).get("speak_answers", True):
             silent = (intent.tool in SILENT_RESULTS or len(result) > 200)
-            self.say(self._spoken_answer(result, silent))
+            self.say(local or self._spoken_answer(result, silent))
 
     # -- brain (new tasks) ------------------------------------------------
     def _tool_specs(self):

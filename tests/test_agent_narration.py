@@ -168,6 +168,8 @@ class AgentNarrationTests(unittest.TestCase):
         self.assertEqual(execute.call_args[0][0], "open_app")
         worker.brain.decide.assert_not_called()
         worker.brain.chat.assert_not_called()
+        self.assertEqual(ui.answers[-1][0], "Notepad is open.")
+        self.assertEqual(speaker.lines[-1], "Notepad is open.")
         self.assertEqual(ui.answers[-1][1], "Done")
 
     def test_long_conversational_answer_is_spoken_in_full(self):
